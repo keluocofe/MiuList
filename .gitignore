@@ -76,5 +76,27 @@ desktop/dist/
 # 约 21MB 的基线/对比截图、数据库快照、prefs 导出，外加 20 个
 # 「用 Python 改 Kotlin 源码」的一次性 patch 脚本。
 # 后者尤其不该公开：别人 clone 下来误跑一次就会把源码改坏。
-design/
+#
+# 例外：design/launcher/ 下的启动图标原稿**要**入库 —— 它们是
+# tools/generate_launcher_icons.py 的输入，README 与清单注释里也引用了；
+# 不入库别人 clone 下来就跑不了图标生成。
+#
+# 注意这里必须写 `design/*` 而不是 `design/`：父目录被整体排除后 Git
+# 根本不会进目录看后面的 `!` 规则，例外永远不生效（这也是原先那两条
+# icon 被跟踪、规则却写着「不进版本库」的原因 —— 规则自相矛盾）。
+design/*
+!design/launcher/
+!design/launcher/*.png
 
+
+# Kotlin DSL 备份（转 Groovy 时的临时留档，不进版本库）
+.kts-backup/
+local-m2/
+
+# 真机验证截图（本地调试用）
+.verify/
+
+# --- 发行版留档：release/ 里的 APK 是要进版本库的 ---
+# 这里不写忽略规则，只为提醒：仓库默认没有 `*.apk` 忽略项，release/*.apk
+# 会被正常 add 进来（这是有意的，见 release/README.md）。
+# 若哪天要改成不入库，请连同 release/README.md 的说明一起改，别只加一行忽略。

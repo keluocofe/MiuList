@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">MiuList</string>
+    <string name="widget_schedule_label">MiuList 课程表</string>
+    <string name="widget_schedule_description">MiuList 课程表：显示今天的日期、星期与课程，可上下滑动</string>
+    <string name="widget_todo_label">MiuList 待办清单</string>
+    <string name="widget_todo_description">MiuList 待办清单：显示未完成的待办事项，可上下滑动，点某一条直接定位</string>
 </resources>

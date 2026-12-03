@@ -13,6 +13,7 @@ import com.example.data.codec.TaskTypeBundle
 import com.example.data.generation.CourseRuleSpec
 import com.example.data.generation.TaskCadence
 import com.example.data.local.AppDatabase
+import com.example.data.source.local.LocalDocumentImporter
 import com.example.data.local.CourseEntity
 import com.example.data.local.CourseSlotEntity
 import com.example.data.local.CustomTaskTypeEntity
@@ -45,7 +46,7 @@ import com.example.data.validate.ValidationResult
  * 相等时**文件赢**。毫秒级撞车概率极低，但真撞上时行为是确定的（不会静默错乱）；
  * 「本机赢」的话，用户会看到自己刚在另一台设备上勾的待办在这台上莫名其妙退回未完成。
  */
-private fun taskWinsFile(localUpdatedAt: Long, fileUpdatedAt: Long): Boolean =
+private fun fileWinsTask(localUpdatedAt: Long, fileUpdatedAt: Long): Boolean =
     fileUpdatedAt >= localUpdatedAt
 
 /**
@@ -281,15 +282,27 @@ class ScheduleImportService(
 
             if (strategy == ImportStrategy.REPLACE) {
                 courseRepo.clearAllCourses()
-                calendarRepo.saveCalendar(
-                    semester = v.semester?.toEntity(),
-                    periods = v.timetable.orEmpty().map(AcademicCalendarRepository::toEntity),
-                    noClass = v.noClassDays,
-                    makeup = v.makeupDays,
-                    replacePeriods = v.timetable != null,
-                    replaceNoClass = true,
-                    replaceMakeup = true
-                )
+                // **本地识别出的课表不动校历。**
+                //
+                // 「REPLACE = 整份换成文件里这份」这条语义对 JSON 课表包成立：那份文件
+                // 是一个完整快照，没带学期就是真的没有学期。但课表截图识别出来的
+                // 东西只有课程 —— 学期是用户从校历网页导入或手动配的
+                // （「第 1 周 = 9 月 14 日」），和这张截图毫无关系。
+                //
+                // 以前这里无条件写一遍，于是导完课表学期就从「2026-2027 学年第一学期 ·
+                // 第 10 周」变成「未设置学期 · 第 6 周」：课全对，周次全错位。
+                val courseOnlySource = v.provenance.source == LocalDocumentImporter.SOURCE
+                if (v.semester != null || v.timetable != null || !courseOnlySource) {
+                    calendarRepo.saveCalendar(
+                        semester = v.semester?.toEntity(),
+                        periods = v.timetable.orEmpty().map(AcademicCalendarRepository::toEntity),
+                        noClass = v.noClassDays,
+                        makeup = v.makeupDays,
+                        replacePeriods = v.timetable != null,
+                        replaceNoClass = true,
+                        replaceMakeup = true
+                    )
+                }
             }
 
             var inserted = 0
@@ -517,7 +530,7 @@ class ScheduleImportService(
     /**
      * 待办逐条后写覆盖。返回的就是 [applySnapshot] 交给报告的那个 [TaskMergePlan]。
      *
-     * 判定与 [planTaskMerge] 完全一致（两边共用同一个纯函数 `wins`），
+     * 判定与 [planTaskMerge] 完全一致（两边共用同一个纯函数 `fileWinsTask`），
      * 所以预览上写的数字就是这里的实际结果。
      */
     private suspend fun applyTasks(rows: List<TaskBundle>): TaskMergePlan {
@@ -754,7 +767,7 @@ class ScheduleImportService(
     /**
      * 逐条合并的结论，**不写库**。
      *
-     * 与 [applyTasks] 共用 [taskWinsFile]，两边对「谁赢」的判断必须是同一个函数 ——
+     * 与 [applyTasks] 共用 [fileWinsTask]，两边对「谁赢」的判断必须是同一个函数 ——
      * 否则会出现「预览说覆盖 3 条、实际覆盖了 5 条」，而界面上看不出矛盾。
      */
     private suspend fun planTaskMerge(
@@ -775,7 +788,7 @@ class ScheduleImportService(
             val local = taskDao.getBySyncUid(uid)
             when {
                 local == null -> added++
-                taskWinsFile(local.updatedAt, row.updatedAt ?: 0L) -> overwritten++
+                fileWinsTask(local.updatedAt, row.updatedAt ?: 0L) -> overwritten++
                 else -> keptLocal++
             }
         }

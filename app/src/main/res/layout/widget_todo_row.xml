@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 待办行：彩色圆角胶囊 + 空心勾选圈 + 标题 + 铃铛（有提醒时）。胶囊底色运行时按 tone 切换。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_todo_capsule"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:background="@drawable/widget_todo_tone0"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="9dp"
+    android:layout_marginBottom="6dp">
+
+    <ImageView
+        android:id="@+id/widget_todo_check"
+        android:layout_width="16dp"
+        android:layout_height="16dp"
+        android:layout_marginEnd="8dp"
+        android:src="@drawable/widget_checkbox" />
+
+    <TextView
+        android:id="@+id/widget_todo_title"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:textColor="@color/widget_text_primary"
+        android:textSize="12.5sp"
+        android:singleLine="true"
+        android:ellipsize="end" />
+
+    <ImageView
+        android:id="@+id/widget_todo_bell"
+        android:layout_width="14dp"
+        android:layout_height="14dp"
+        android:layout_marginStart="6dp"
+        android:src="@drawable/widget_bell"
+        android:visibility="gone" />
+
+</LinearLayout>

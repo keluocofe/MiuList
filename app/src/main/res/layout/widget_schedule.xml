@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  课程表小组件（默认 2 宽 3 高，可拉伸），Material You 风格：
+  顶部大号日期 + 星期/节数，下面是可滚动的课程列表 —— **只画今天**。
+
+  卡片上没有「翻到别的日期」这条路径：用户要看的永远是今天，翻走的卡片
+  一旦错过零点或一次刷新，就会停在过去某一天，而且从界面上看不出它是旧的。
+
+  为什么根容器是 RelativeLayout 而不是 LinearLayout：
+  中间那块要「占满头部与底部之间的剩余高度」，用 LinearLayout 得靠 layout_weight，
+  而 RemoteViews 由桌面进程 inflate 后按自己的测量流程走，权重在部分启动器上会
+  算出 0 高度（列表整块消失，只剩头尾）。RelativeLayout 用 layout_below +
+  layout_above 表达同一个意思，不依赖测量顺序。
+
+  列表必须是 ListView：RemoteViews 里能响应滑动手势的只有集合控件，
+  数据由 ScheduleWidgetService 提供，见该类的注释。
+-->
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_schedule_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card_bg"
+    android:paddingStart="14dp"
+    android:paddingTop="12dp"
+    android:paddingEnd="14dp"
+    android:paddingBottom="8dp">
+
+    <!-- 头部：大日期 + 右上星期/节数 -->
+    <LinearLayout
+        android:id="@+id/widget_schedule_header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignParentTop="true"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:baselineAligned="false">
+
+        <!-- 日期拆两段：月/ 淡灰，"日"深色粗体高亮（参考 7/24 的排版） -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="horizontal"
+            android:baselineAligned="true">
+
+            <TextView
+                android:id="@+id/widget_schedule_month"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/widget_text_done"
+                android:textSize="31sp"
+                android:singleLine="true" />
+
+            <TextView
+                android:id="@+id/widget_schedule_day"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="35sp"
+                android:textStyle="bold"
+                android:singleLine="true" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:gravity="end">
+
+            <TextView
+                android:id="@+id/widget_schedule_weekday"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/widget_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:singleLine="true" />
+
+            <TextView
+                android:id="@+id/widget_schedule_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="@color/widget_text_secondary"
+                android:textSize="11sp"
+                android:singleLine="true" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- 课程列表：可上下滑动，行模板见 widget_schedule_row.xml -->
+    <ListView
+        android:id="@+id/widget_schedule_list"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_below="@id/widget_schedule_header"
+        android:layout_alignParentBottom="true"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentEnd="true"
+        android:paddingTop="8dp"
+        android:divider="@null"
+        android:dividerHeight="0dp"
+        android:scrollbars="none"
+        android:listSelector="@android:color/transparent" />
+
+</RelativeLayout>

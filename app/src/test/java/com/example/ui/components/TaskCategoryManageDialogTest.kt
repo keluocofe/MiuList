@@ -2,9 +2,11 @@ package com.example.ui.components
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.example.data.local.TaskEntity
@@ -172,6 +174,11 @@ class TaskCategoryManageDialogTest {
 
         // 验证设置页有待办分类管理卡片；这一项**只留标题**，
         // 原来下面那行「4 个自带分类 · N 个自定义分类」已经没有了。
+        //
+        // 设置页加到「小组件刷新」之后这一项掉出了首屏，LazyColumn 不会组合屏幕外的项，
+        // 所以先滚过去 —— 与 SettingsScreenWallpaperTest 的做法一致。
+        composeTestRule.onNodeWithTag("settings_list")
+            .performScrollToNode(hasText("待办分类管理"))
         composeTestRule.onNodeWithText("待办分类管理").assertExists()
         composeTestRule.onNodeWithText("4 个自带分类 · 1 个自定义分类").assertDoesNotExist()
 

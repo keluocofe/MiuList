@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 小组件浅色配色；深色覆盖见 values-night/widget_colors.xml -->
+    <color name="widget_background">#FFF5F6F4</color>
+    <color name="widget_surface">#FFF7F8F4</color>
+    <!-- 主题色：#C7E86B（抹茶嫩绿） -->
+    <color name="widget_accent">#FFC7E86B</color>
+    <color name="widget_accent_ink">#FF3D5210</color>
+    <color name="widget_text_primary">#FF1C1B1F</color>
+    <color name="widget_text_secondary">#FF6E6A72</color>
+    <color name="widget_text_done">#FFB7B2BC</color>
+    <color name="widget_divider">#FFECEFE6</color>
+
+    <!-- 课程圆点：进行中=主题绿(突出)，未开始=浅灰，已上=更淡 -->
+    <color name="widget_dot_active">#FFC7E86B</color>
+    <color name="widget_dot_upcoming">#FFC4C7C0</color>
+    <color name="widget_dot_done">#FFE2E4DE</color>
+
+    <!-- 待办胶囊：Material You tonal 柔和色（浅蓝/浅黄/浅绿/浅紫） -->
+    <color name="widget_todo_tone0">#FFDDEBF4</color>
+    <color name="widget_todo_tone1">#FFF7EEBF</color>
+    <color name="widget_todo_tone2">#FFDDF0C8</color>
+    <color name="widget_todo_tone3">#FFEADFF4</color>
+</resources>

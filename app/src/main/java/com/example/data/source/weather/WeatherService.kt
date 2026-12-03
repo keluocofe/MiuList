@@ -125,10 +125,13 @@ class WeatherService(
         val airBody = envelope?.airBody
         val airAqi = airBody
             ?.let { runCatching { source.parseAirQuality(it) }.getOrNull() }
-        val aqi = parsed.aqi ?: airAqi
-        // 只换数值，不动 aqiQuality：等级是跟着 parseToday 一起从上游来的，
-        // 单独覆盖数值会让这两个字段来自不同口径。
-        return CachedEntry(today.copy(aqi = aqi), fetchedAt)
+        // 独立空气读数按源自己声明的口径归位：Open-Meteo 给的是美国值，进 usAqi；
+        // 旧独立端点给的是国标，进 aqi。两套不互相顶替。
+        val withAir = when (source.airStandard) {
+            AqiStandard.CN -> today.copy(aqi = today.aqi ?: airAqi)
+            AqiStandard.US -> today.copy(usAqi = today.usAqi ?: airAqi)
+        }
+        return CachedEntry(withAir, fetchedAt)
     }
 
     /**
@@ -249,9 +252,14 @@ class WeatherService(
                         // 正文里的国标值优先；独立端点只有在正文没有 aqi 时才补位。
                         val airBody = fetchAirQualityBody()
                         writeCache(fetched.text, airBody)
-                        val aqi = parsed.aqi ?: airBody?.let(::parseAirQualityOrNull)
+                        val airValue = airBody?.let(::parseAirQualityOrNull)
+                        // 独立空气读数按源口径归位：Open-Meteo 进 usAqi，旧端点进 aqi。
+                        val withAir = when (source.airStandard) {
+                            AqiStandard.CN -> parsed.copy(aqi = parsed.aqi ?: airValue)
+                            AqiStandard.US -> parsed.copy(usAqi = parsed.usAqi ?: airValue)
+                        }
                         WeatherState.Available(
-                            parsed.copy(aqi = aqi),
+                            withAir,
                             fromCache = false
                         )
                     }

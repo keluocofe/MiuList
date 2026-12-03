@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  资源压缩白名单（只对 shrinkResources 生效）。
+
+  为什么需要这个文件：开了 `isShrinkResources = true` 之后，实测 `mipmap/` 整个
+  目录被判定为不可达而删除 —— APK 里一条 mipmap 都不剩，`aapt2 dump badging`
+  的 launchable-activity 变成 `icon=''`。
+
+  后果不只是「桌面图标变成默认机器人」：MIUI/HyperOS 桌面在添加桌面小组件时
+  会去读应用图标，读不到就直接拒绝 —— `requestPinAppWidget` 已经把
+  AddItemActivity 拉起来了，界面却一闪而过、组件没落桌，而且不报任何错。
+
+  这类「资源在运行期被系统按名字/图标去找」的东西，静态引用分析追不到，
+  只能在这里点名保住。
+
+  通配符说明：
+    · ic_launcher_* 覆盖两套可切换图标（传统方形 / 圆形 / 自适应背景层）。
+      它们被 activity-alias 的 android:icon / android:roundIcon 引用，
+      再加上 MIUI 会按名字去取应用图标，属于运行期查找，静态分析追不到；
+    · widget_* 覆盖课表/待办两个组件的布局、行模板、圆点与预览图。
+      引用链是「XML 里 @drawable 引用」+「RemoteViews 运行时按 id 取」，
+      前者能追踪、后者不能，所以一并列进白名单更稳。
+-->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@mipmap/ic_launcher_*,@drawable/ic_launcher_transparent,@drawable/app_icon_preview_*,@drawable/widget_*,@layout/widget_*,@xml/widget_*,@color/widget_*" />

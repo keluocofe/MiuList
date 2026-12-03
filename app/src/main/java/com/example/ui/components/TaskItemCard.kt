@@ -208,13 +208,6 @@ fun TaskItemCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("task_card_${task.id}")
-            .then(
-                if (highlighted) {
-                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MiuSurface.CardShape)
-                } else {
-                    Modifier
-                }
-            )
             .clickable { onOpenDetail() },
         shape = MiuSurface.CardShape,
         // 卡片本体画在里面的 Row 上（云母面），Card 这层只做点击和裁剪
@@ -234,6 +227,15 @@ fun TaskItemCard(
                     tintAlpha = if (nestedInCourseCard) NestedFaceAlpha else tintAlpha * tintScale,
                     baseCoatAlpha = if (nestedInCourseCard) 0f else contentBase,
                     blurRadius = 0.dp
+                )
+                // 定位高亮必须画在**卡面之后**：卡面是不透明的云母层，把 border 挂在
+                // Card 上的话会被它整条盖住——描边在，肉眼看不到，表现成「点了没反应」。
+                .then(
+                    if (highlighted) {
+                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MiuSurface.CardShape)
+                    } else {
+                        Modifier
+                    }
                 )
                 .padding(
                     horizontal = 13.dp,

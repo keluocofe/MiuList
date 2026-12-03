@@ -217,7 +217,8 @@ fun WebSyncDialog(
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "在电脑上打开 MiuList 网页端，把链接粘贴到「手机地址」；电脑发出请求后，这里会出现确认卡。",
+                                "在电脑浏览器里打开这个链接，点「与这台手机配对」；" +
+                                    "手机会弹出确认卡，核对配对码后点允许，网页上就是这份课表与待办。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

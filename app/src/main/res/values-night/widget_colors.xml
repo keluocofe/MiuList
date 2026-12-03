@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 小组件深色配色：跟随系统深色模式，values-night 限定符自动覆盖 -->
+    <color name="widget_background">#FF1C1D1A</color>
+    <color name="widget_surface">#FF262923</color>
+    <!-- 深色下主题绿稍提亮，保证在深底上有足够对比 -->
+    <color name="widget_accent">#FFD4F286</color>
+    <color name="widget_accent_ink">#FFD4F286</color>
+    <color name="widget_text_primary">#FFF2F1EC</color>
+    <color name="widget_text_secondary">#FFADAEA6</color>
+    <color name="widget_text_done">#FF6C6F66</color>
+    <color name="widget_divider">#FF33362F</color>
+
+    <color name="widget_dot_active">#FFD4F286</color>
+    <color name="widget_dot_upcoming">#FF6E7268</color>
+    <color name="widget_dot_done">#FF41453C</color>
+
+    <color name="widget_todo_tone0">#FF2B3E4A</color>
+    <color name="widget_todo_tone1">#FF4A4526</color>
+    <color name="widget_todo_tone2">#FF334628</color>
+    <color name="widget_todo_tone3">#FF3E324A</color>
+</resources>

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -149,6 +150,7 @@ internal object SyncFailureAdvice {
 
     fun iconOf(kind: ZjuFailureKind): ImageVector = when (kind) {
         ZjuFailureKind.CREDENTIAL -> Icons.Outlined.Key
+        ZjuFailureKind.CAPTCHA -> Icons.Outlined.VerifiedUser
         ZjuFailureKind.LOCKED -> Icons.Outlined.Block
         ZjuFailureKind.SESSION -> Icons.Outlined.Lock
         ZjuFailureKind.NETWORK -> Icons.Outlined.WifiOff
@@ -166,6 +168,8 @@ internal object SyncFailureAdvice {
     fun adviceOf(kind: ZjuFailureKind): String = when (kind) {
         ZjuFailureKind.CREDENTIAL ->
             "核对学号与密码后再同步一次；如果是刚改过密码，这里存的还是旧的。"
+        ZjuFailureKind.CAPTCHA ->
+            "先用浏览器打开浙大登录页完成一次验证，再回 App 同步。改密码解决不了这一步。"
         ZjuFailureKind.LOCKED ->
             "先不要再试了，继续输错会延长锁定期。等浙大解锁后再同步，这期间本地课表照常可用。"
         ZjuFailureKind.SESSION ->

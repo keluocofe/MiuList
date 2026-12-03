@@ -96,35 +96,47 @@ class SnapshotApplier(
     }
 
     /**
-     * 整份替换前的**数量护栏**。
+     * 清空前的**数量护栏**。
      *
-     * 判据：课程 / 考试 / 待办三条里，任何一条远端比本机少
-     * **超过阈值**就拒绝整份替换。
+     * 判据：某张表远端比本机少太多就拒绝，因为那**不是同一份数据的两个版本**，
+     * 更像「另一台设备刚开机、什么都还没拉到」—— 照它执行等于清空用户的数据。
      *
-     * 阈值取「绝对值 [MAX_DROP_ALLOWANCE] 条」与「相对 50%」里
-     * **更宽松**的那个 —— 这样只有几条数据的小数据集不会误伤，
-     * 而「本机 200 条、远端 0 条」这种明显不是同一份数据的会被挡住。
+     * ## 为什么查哪些表取决于 [mode]
+     *
+     * 课程在**两种模式**下都会被整份替换（见 [apply] 里的 [replaceCourses]，
+     * 它第一行就是 `clearAllCourses()`），所以课程检查必须无条件做。
+     * 考试与待办只有 REPLACE 才整份换掉，MERGE 是逐条 upsert，
+     * 少几条是正常的增量，拿数量去卡会误伤。
      */
-    private suspend fun guardAgainstMassDeletion(remote: WebSnapshotDto) {
-        fun tooFew(local: Int, incoming: Int): Boolean {
+    private suspend fun guardAgainstMassDeletion(remote: WebSnapshotDto, mode: SyncMode) {
+        /**
+         * @param strictEmpty 远端一条不剩时是否直接判危险。
+         *        只有 MERGE 需要：自动同步时对端发来空课表，正常含义是「它还没有数据」，
+         *        照它清空本机毫无道理。REPLACE 是用户手动选的「以对方为准」，
+         *        空集合就是一本正经的「全部清掉」，那是另一回事，不能一并拦。
+         */
+        fun tooFew(local: Int, incoming: Int, strictEmpty: Boolean): Boolean {
             if (local <= 0) return false
             if (incoming >= local) return false
+            if (strictEmpty && incoming == 0) return true
             val drop = local - incoming
             return drop > MAX_DROP_ALLOWANCE && drop * 2 > local
         }
 
         if (remote.hasCourses) {
             val local = courseRepo.getAllCoursesOnce().size
-            if (tooFew(local, remote.courses.size)) {
+            if (tooFew(local, remote.courses.size, strictEmpty = mode == SyncMode.MERGE)) {
                 throw SnapshotGuardException(
                     "远端只有 ${remote.courses.size} 门课，本机有 $local 门 —— " +
-                        "整份替换会清掉本机的课表，已拒绝"
+                        "同步会清掉本机的课表，已拒绝"
                 )
             }
         }
+        if (mode != SyncMode.REPLACE) return
+
         if (remote.hasExams) {
             val local = db.examDao().countExams()
-            if (tooFew(local, remote.exams.size)) {
+            if (tooFew(local, remote.exams.size, strictEmpty = false)) {
                 throw SnapshotGuardException(
                     "远端只有 ${remote.exams.size} 场考试，本机有 $local 场 —— " +
                         "整份替换会清掉本机的考试，已拒绝"
@@ -132,7 +144,7 @@ class SnapshotApplier(
             }
         }
         val localTasks = db.taskDao().countTasks()
-        if (tooFew(localTasks, remote.tasks.size)) {
+        if (tooFew(localTasks, remote.tasks.size, strictEmpty = false)) {
             throw SnapshotGuardException(
                 "远端只有 ${remote.tasks.size} 条待办，本机有 $localTasks 条 —— " +
                     "整份替换会清掉本机的待办，已拒绝"
@@ -145,18 +157,13 @@ class SnapshotApplier(
         const val MAX_DROP_ALLOWANCE = 20
     }
     suspend fun apply(remote: WebSnapshotDto, mode: SyncMode): Report = db.withTransaction {
-        // ── 整份替换的护栏 ──────────────────────────────────────
+        // ── 清空前的护栏 ──────────────────────────────────────
         //
-        // 「以对方为准」会**先清空**本机的课程、考试与待办，再灌远端那份。
-        // 一台已配对设备（或者拿到了密钥的人）发一个空快照过来，
-        // 本机的数据就没了。
-        //
-        // 所以在动手之前先数一遍：远端那份如果比本机少得多，
-        // 那就**不是同一份数据的两个版本**，更像「另一台设备刚开机、
-        // 什么都还没拉到」—— 这种情况下执行整份替换等于清空用户的数据。
-        if (mode == SyncMode.REPLACE) {
-            guardAgainstMassDeletion(remote)
-        }
+        // 原先只在 REPLACE 下检查，但下面的 replaceCourses 是**不分模式**的，
+        // 它内部先 clearAllCourses()。于是 MERGE 收到一份课表为空的快照时，
+        // 本机课表照样被清空，而护栏完全没参与 —— 与「增量同步不删东西」的
+        // 约定直接矛盾（测试里那句「merge 不该动本机的任何一条」也是这么写的）。
+        guardAgainstMassDeletion(remote, mode)
         // ── 课程（先做：待办要按 courseKey 挂到课程 id 上） ──
         //
         // 这一端**没带**课表时：不替换本机的课表（两端各管各的），

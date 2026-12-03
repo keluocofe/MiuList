@@ -27,4 +27,13 @@ interface WeatherSource {
      * 从空气质量响应文本中解析出 AQI 数值。取不到返回 null。
      */
     fun parseAirQuality(text: String): Int?
+
+    /**
+     * [parseAirQuality] 这份独立空气读数属于哪套口径。
+     *
+     * 托管源内嵌两套读数，独立端点是旧国标路径；Open-Meteo 独立空气端点原生给的是
+     * 美国 EPA `us_aqi`，必须挂到 [DailyWeather.usAqi]，不能塞进国标 `aqi`。
+     * 默认国标，旧桩与托管源不用改。
+     */
+    val airStandard: AqiStandard get() = AqiStandard.CN
 }

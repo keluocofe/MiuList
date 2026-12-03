@@ -738,6 +738,16 @@ enum class ZjuFailureKind {
     /** 学号或密码不对。用户能自己解决：改凭据。 */
     CREDENTIAL,
 
+    /**
+     * 浙大要求人机验证（验证码 / 动态口令）。
+     *
+     * **不能归到 [CREDENTIAL]**：文案那边早就写清了「不该让用户以为是密码错了」，
+     * 分类这边却把它算成凭据问题，于是界面弹出「修改学号密码」、切进编辑态 ——
+     * 用户改了密码照样过不去，多试几次反而把账号试锁。
+     * 正解是先去浏览器完成一次验证，再回 App 重试。
+     */
+    CAPTCHA,
+
     /** 密码错太多次被锁。**再试只会延长锁定期**，必须明确劝阻。 */
     LOCKED,
 
@@ -778,6 +788,7 @@ enum class ZjuFailureKind {
     val title: String
         get() = when (this) {
             CREDENTIAL -> "学号或密码不对"
+            CAPTCHA -> "需要先在浏览器完成验证"
             LOCKED -> "账号被暂时锁定"
             SESSION -> "登录状态已失效"
             NETWORK -> "连不上浙大服务器"

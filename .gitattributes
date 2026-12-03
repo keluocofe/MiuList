@@ -14,3 +14,6 @@
 # Python 里也会莫名其妙多出一个 \r。
 *.sh text eol=lf
 *.py text eol=lf
+
+# 发行版 APK：二进制，别让 git 试图做行合并/文本 diff（一次误合并就是一个坏包）。
+release/*.apk binary

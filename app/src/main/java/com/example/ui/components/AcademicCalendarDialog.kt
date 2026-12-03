@@ -108,6 +108,14 @@ fun AcademicCalendarDialog(
         List<NoClassDayEntity>,
         List<MakeupDayEntity>
     ) -> Unit,
+    /** OCR 识别出的校历草稿；非空时把日期 / 周数回填到上面的表单。 */
+    draft: com.example.data.source.local.CalendarOcrResult? = null,
+    /** 校历 OCR 正在跑。 */
+    isDraftImporting: Boolean = false,
+    /** 校历 OCR 失败提示。 */
+    draftError: String? = null,
+    /** 选中一份校历 PDF / 图片后回传 Uri，由 ViewModel 走 OCR 解析。 */
+    onCalendarDocument: (android.net.Uri) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf(semester?.name ?: defaultSemesterName()) }
@@ -117,6 +125,22 @@ fun AcademicCalendarDialog(
     var totalWeeksText by remember { mutableStateOf(semester?.totalWeeks?.toString() ?: "20") }
     /** 保存被拦住的原因。宁可挡下保存，也不静默丢掉用户敲进去的停课/补课。 */
     var inputError by remember { mutableStateOf<String?>(null) }
+
+    // OCR 草稿到达后回填表单；只填识别得到的字段，认不出的留着让用户手补。
+    androidx.compose.runtime.LaunchedEffect(draft) {
+        draft ?: return@LaunchedEffect
+        draft.startEpochDay?.let { startText = EpochDays.format(it) }
+        draft.firstMondayEpochDay?.let { firstMondayText = EpochDays.format(it) }
+        draft.endEpochDay?.let { endText = EpochDays.format(it) }
+        draft.totalWeeks?.let { totalWeeksText = it.toString() }
+    }
+
+    // 校历 PDF / 图片选择器。与课表导入那条一致：OpenDocument，按类型过滤。
+    val calendarDocLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { onCalendarDocument(it) }
+    }
 
     // 作息：改造前这里只有一个只读文本，把节数和每节起止时间打印出来就算完 ——
     // 界面上没有任何输入控件，保存时原样回传 periodTable，等于这个配置根本没法改。
@@ -368,6 +392,43 @@ fun AcademicCalendarDialog(
                 } else {
                 // ================= 自定义 · 可编辑 =================
                 SectionLabel("自定义（本机当前使用的）")
+
+                // 校历 OCR：挑一张本校校历海报 / PDF，识别学期日期与周数回填到下面表单。
+                // 识别结果不直接写库，用户核对后点保存。
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        onClick = {
+                            // 与课表导入一致：PDF + 图片两类。
+                            calendarDocLauncher.launch(
+                                arrayOf("application/pdf", "image/*")
+                            )
+                        },
+                        enabled = !isDraftImporting,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("calendar_ocr_pick_button")
+                    ) {
+                        Text(
+                            text = if (isDraftImporting) "正在识别…" else "从图片 / PDF 识别校历",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                draftError?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                draft?.notes?.takeIf { it.isNotEmpty() }?.let { notes ->
+                    Text(
+                        text = notes.joinToString("；"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },

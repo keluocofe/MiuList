@@ -8,6 +8,7 @@ import com.example.data.local.CourseWithSlots
 import com.example.data.local.MakeupDayEntity
 import com.example.data.local.NoClassDayEntity
 import com.example.data.local.SemesterEntity
+import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.TaskEntity
 import com.example.data.model.CategoryRule
 import com.example.data.model.CustomTaskType
@@ -19,7 +20,9 @@ import com.example.data.source.zju.CoursesTodoDetail
 import com.example.data.source.zju.CoursesTodoItem
 import com.example.data.source.zju.ZjuFailureKind
 import com.example.data.source.weather.AqiStandard
+import com.example.data.source.weather.WeatherLocation
 import com.example.data.source.weather.WeatherService
+import com.example.data.repository.WeatherSourceKind
 import com.example.data.sync.SyncFailure
 import com.example.data.timetable.PeriodTable
 import com.example.data.transfer.ImportPreview
@@ -116,6 +119,13 @@ data class TaskEditorTarget(
     val task: TaskEntity?,
     /** 新建时预选的课程（从课程详情弹层「给这门课加待办」进来时带上）。 */
     val preselectedCourseId: Long? = null,
+    /**
+     * 这条待办挂的循环规则。null = 不是循环待办。
+     *
+     * 异步读：打开弹层时先给 null，读到之后补上。用户在那之前就点了「循环」按钮
+     * 也不会丢东西 —— 面板里给的默认值照样能存成一条新规则。
+     */
+    val recurringRule: RecurringRuleEntity? = null,
     /**
      * 这条待办是从哪条学在浙大作业搬过来的（作业 id）。
      *
@@ -302,6 +312,25 @@ data class MainUiState(
 
     // 数据导入 / 导出（整机快照）
     val isTransferDialogOpen: Boolean = false,
+
+    /**
+     * 「添加课程表」弹层（更多抽屉 → 添加课程表）。
+     *
+     * 与 [isTransferDialogOpen] 分开：那个管的是整机备份的搬运，这个是
+     * 「从一张课表截图里认出一学期的课」。两者共用下面那组
+     * importPreview / importReport 状态，但同一时刻只会有其中一个弹层开着。
+     */
+    val isAddTimetableDialogOpen: Boolean = false,
+    /**
+     * 「添加到桌面」弹层。
+     *
+     * 存在的理由是**桌面面板不可靠**：HyperOS / MIUI 的小组件面板会筛掉第三方
+     * 应用，走应用内 `requestPinAppWidget` 才能把小组件钉上去。
+     * 它不需要任何数据，只是一个入口开关。
+     */
+    val isWidgetPinDialogOpen: Boolean = false,
+    /** 上一次识别的过程摘要（页数 / 文本块 / 课程数），给用户看一眼「它到底读到了什么」。 */
+    val timetableRecognitionNote: String? = null,
     /**
      * 默认整机同步。这条接口现在的定位就是「把本机状态搬到另一台设备」，
      * 课表之外的待办、自定义分类、生成规则只有这一条路能带走；
@@ -445,6 +474,11 @@ data class MainUiState(
     val isImporting: Boolean = false,
     val importReport: ImportReport? = null,
 
+    /** 校历 OCR 识别出的草稿；确认前只填进弹层表单，不写库。null = 还没识别。 */
+    val calendarOcrDraft: com.example.data.source.local.CalendarOcrResult? = null,
+    val isCalendarImporting: Boolean = false,
+    val calendarImportError: String? = null,
+
     // 学期校历设置
     val isAcademicCalendarDialogOpen: Boolean = false,
 
@@ -490,12 +524,49 @@ data class MainUiState(
      */
     val aqiStandard: AqiStandard = AqiStandard.CN,
 
+    /** 当前选用的天气源。偏好落在 [com.example.data.repository.WeatherPreference]。 */
+    val weatherSourceKind: WeatherSourceKind = WeatherSourceKind.DEFAULT,
+
+    /** 当前所选城市（名字 + 坐标成对）。 */
+    val weatherLocation: WeatherLocation = WeatherLocation.DEFAULT,
+
+    /** 「天气」设置弹层是否打开。 */
+    val isWeatherDialogOpen: Boolean = false,
+
     // 学在浙大 (courses.zju.edu.cn) 待办事项
     val coursesTodoList: List<CoursesTodoItem> = emptyList(),
     val isCoursesTodoLoading: Boolean = false,
     val coursesTodoLastUpdated: Long = 0L,
     val coursesTodoError: String? = null,
     val isQuickZjuLoginDialogOpen: Boolean = false,
+
+    /**
+     * 「学在浙大」配置弹层是否打开（抽屉里那一行合并入口）。
+     *
+     * 弹层内同时管：账号绑定入口、是否抑制登录提示、总览是否显示学在浙大卡片。
+     */
+    val isZjuConfigDialogOpen: Boolean = false,
+
+    // ------------------------------------------------------------ 学在绍大（校内校历网页导入）
+
+    /** 「学在绍大」弹层是否打开（抽屉里那一行入口）。 */
+    val isUsxDialogOpen: Boolean = false,
+    /** 用户在「学在绍大」里填的校历链接，默认预置绍兴大学校历页。 */
+    val usxUrl: String = com.example.data.source.usx.UsxCalendarSource.DEFAULT_CALENDAR_URL,
+    /** 正在读取校历网页。 */
+    val isUsxLoading: Boolean = false,
+    /** 读取校历网页失败的原因；null = 没出错。 */
+    val usxError: String? = null,
+    /** 从网页解析出的校历（两个学期 + 作息）；null = 还没成功读过。 */
+    val usxCalendar: com.example.data.source.usx.UsxCalendar? = null,
+
+    /**
+     * 未绑定凭据时，是否不再主动弹出快速登录提示。来自 [com.example.data.repository.ZjuPreference]。
+     */
+    val isQuickLoginPromptSuppressed: Boolean = false,
+
+    /** 总览主卡背面的学在浙大待办卡片是否显示。来自 [com.example.data.repository.ZjuPreference]。 */
+    val isCoursesTodoDashboardVisible: Boolean = true,
 
     /**
      * 正在看详情的那条学在浙大待办。null = 详情弹层没开。

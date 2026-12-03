@@ -341,6 +341,46 @@ class SnapshotApplierTest {
         assertEquals("merge 不该动本机的任何一条", 30, container.taskRepository.getAllTasksOnce().size)
     }
 
+    /**
+     * 课表这块的护栏**不能只挂在 REPLACE 上**。
+     *
+     * 课程替换走的是 `replaceCourses`，它第一行就 `clearAllCourses()`，而且不分模式。
+     * 原先护栏写在 `if (mode == REPLACE)` 里，于是 MERGE 收到一份「带标记但课程为空」的
+     * 快照时（对端刚装好、还没拉到数据），本机课表被安静清空 ——
+     * 与上面那条「merge 不该动本机的任何一条」的约定直接矛盾。
+     */
+    @Test
+    fun `merge 模式收到空课表时不许清空本机 - 护栏要覆盖到 merge`() = runBlocking {
+        repeat(3) { index ->
+            container.courseRepository.saveCourseWithSlots(
+                CourseEntity(
+                    name = "本机课 $index",
+                    code = "LOCAL$index",
+                    category = "公共基础",
+                    teacher = "王教授",
+                    classroom = "教二-301",
+                    colorHex = "#93C5FD"
+                ),
+                listOf(
+                    SlotWithWeeks(
+                        CourseSlotEntity(courseId = 0, dayOfWeek = 1, startPeriod = 1, endPeriod = 2),
+                        emptySet()
+                    )
+                )
+            )
+        }
+
+        val error = runCatching {
+            applier.apply(
+                WebSnapshotDto(hasCourses = true, courses = emptyList(), tasks = emptyList()),
+                SyncMode.MERGE,
+            )
+        }.exceptionOrNull()
+
+        assertTrue("merge 收到空课表必须拒绝，不能静默清空", error is SnapshotGuardException)
+        assertEquals("本机课表一门都不许少", 3, container.courseRepository.getAllCoursesOnce().size)
+    }
+
     /** 远端带着课程列表却**没带标记**：那也不能替换本机的课表。 */
     @Test
     fun `远端带着课程但没标记时 - 本机课表不动 - 对不上的待办就是未关联`() = runBlocking {

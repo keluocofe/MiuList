@@ -767,6 +767,9 @@ fun DashboardScreen(
     // 背面那排小卡的**统一高度**：作业名允许折行，所以它取决于**实际那些名字**
     // 在**实际那个宽度**里折几行 —— 名字都短的时候不必给两行留位。
     // 算主卡高与画小卡用的是同一个数（差的那一截会被主卡下沿裁掉）。
+    // 学在浙大总览卡片显隐：用户在「学在浙大」配置里关掉后，主卡不再能翻到背面。
+    val zjuVisible = state.isCoursesTodoDashboardVisible
+
     val heroTodoTitles = remember(state.coursesTodoList) {
         state.coursesTodoList.map { it.title }
     }
@@ -783,7 +786,7 @@ fun DashboardScreen(
         stacked = heroStacked,
         compact = shortWindow,
         mainSp = dateFontSize.value,
-        backNeeded = heroBackFaceHeightFor(heroMiniCardHeight)
+        backNeeded = if (zjuVisible) heroBackFaceHeightFor(heroMiniCardHeight) else 0.dp
     )
 
     val cardRevealProgress = LocalCardRevealProgress.current
@@ -821,10 +824,12 @@ fun DashboardScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             var isHeroFlipped by rememberSaveable { mutableStateOf(false) }
+            // 卡片被关掉时强制回正面，否则留着一个翻到背面的状态会什么都画不出来。
+            LaunchedEffect(zjuVisible) { if (!zjuVisible) isHeroFlipped = false }
             // 主卡是双面的：正面是日期与天气，背面是学在浙大待交的作业。
             // 翻面靠**点卡片本身**：正面点一下翻过去，背面点一下翻回来。
             val heroFlipRotation by animateFloatAsState(
-                targetValue = if (isHeroFlipped) 180f else 0f,
+                targetValue = if (zjuVisible && isHeroFlipped) 180f else 0f,
                 animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
                 label = "hero_flip_rotation"
             )
@@ -870,7 +875,7 @@ fun DashboardScreen(
                                 indication = null,
                                 interactionSource = remember { MutableInteractionSource() }
                             ) {
-                                isHeroFlipped = true
+                                if (zjuVisible) isHeroFlipped = true
                             }
                             .padding(
                                 horizontal = 18.dp,
@@ -988,7 +993,7 @@ fun DashboardScreen(
                             }
                         }
                     }
-                } else {
+                } else if (zjuVisible) {
                     // 背面：学在浙大待交作业卡片（抵消 180° 水平翻转，恢复正向文字渲染）
                     Box(
                         modifier = Modifier

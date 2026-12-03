@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  课表小组件的「空状态行」。
+
+  为什么它是一行而不是卡片上的一块独立视图：小组件的头部与列表是**两条**渲染通道，
+  头部由 Provider 用 RemoteViews 写、列表由 RemoteViewsService 逐个取行。两边的数据
+  各自读一次库，任何一次失败或超时都会让它们各说各话 —— 曾经出现过的形态就是
+  「右上角写着 3 节课、下面一片空白、连一句提示都没有」。
+
+  把空状态放进 adapter 之后，「有没有课」这件事只有一个答案来源：列表要么有行、
+  要么有这一行说明。头部只报数量，不再负责「画不画空态」。
+-->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_schedule_empty_text"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:paddingTop="18dp"
+    android:paddingBottom="18dp"
+    android:gravity="center_horizontal"
+    android:textColor="@color/widget_text_secondary"
+    android:textSize="12sp"
+    android:text="今天没有课程"
+    android:singleLine="false" />

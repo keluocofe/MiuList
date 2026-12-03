@@ -1,7 +1,5 @@
 package com.example.data.sync.web
 
-import kotlin.math.abs
-
 /**
  * 配对与设备凭据。
  *
@@ -388,17 +386,30 @@ class PairingStore(
                 expiredId = deviceId
                 return@synchronized false
             }
-            if (abs(now - ts) > TS_WINDOW_MS) return@synchronized false
+            // 时间戳窗口**不能是对称的**。
+            //
+            // 原先写 `abs(now - ts) > TS_WINDOW_MS`，等于允许远端时钟超前 90 秒。
+            // 配合下面「nonce 按 now 计时、保留 90 秒」，两者一错开就漏出重放窗口：
+            // 设 ts = now + 90，请求被接受、nonce 记在 now；91 秒后 nonce 已被清掉，
+            // 而 ts + 90 仍大于当时的 now，同一个请求可以再放一次（最长 90 秒）。
+            //
+            // 现在：向后容满一个窗口（时钟慢是正常的），向前只容 30 秒（未来时间戳
+            // 没有正当理由）；下面 nonce 的保留期也改成以 ts 为基准，与时间戳的
+            // 绝对有效期严格对齐，窗口归零。
+            if (ts < now - TS_WINDOW_MS) return@synchronized false
+            if (ts > now + TS_FUTURE_TOLERANCE_MS) return@synchronized false
             if (nonce.isBlank()) return@synchronized false
 
             val used = usedNonces.getOrPut(deviceId) { HashMap() }
-            used.entries.removeAll { now - it.value > TS_WINDOW_MS }
+            // 过期判据用 ts 而不是记录时刻：一条 nonce 必须留到「它的时间戳彻底失效」
+            // 为止，早一步清掉就等于给出重放机会。
+            used.entries.removeAll { it.value + TS_WINDOW_MS < now }
             if (used.containsKey(nonce)) return@synchronized false
 
             val expected = WebCrypto.signRequest(device.keys, method, path, ts, nonce, body)
             if (!constantTimeEquals(expected, signature)) return@synchronized false
 
-            used[nonce] = now
+            used[nonce] = ts
             device.lastSeenAt = now
             // 约 60 秒落盘一次：既不漏掉「持续活跃」，也不让每个请求都写 SharedPreferences。
             // 60 秒远小于 30 分钟空闲超时，进程被直接回收时最多丢掉这一小段。
@@ -479,8 +490,16 @@ class PairingStore(
         /** 配对码有效期。5 分钟，与 OpenCode 的 `opencode pair` 一致。 */
         const val CODE_TTL_MS = 5 * 60 * 1000L
 
-        /** 签名时间戳窗口。±90 秒：够容忍两台机器的时钟差，又短到隔天重放无效。 */
+        /** 签名时间戳窗口。向后 90 秒：够容忍两台机器的时钟差，又短到隔天重放无效。 */
         const val TS_WINDOW_MS = 90 * 1000L
+
+        /**
+         * 允许远端时间戳**超前**的上限。
+         *
+         * 比向后窗口短得多：时钟慢是常见现象，时钟跑到未来却没有正当理由。
+         * 放得越宽，重放窗口越大（见 [verify] 里的推导）。
+         */
+        const val TS_FUTURE_TOLERANCE_MS = 30 * 1000L
 
         /** 设备空闲多久算失效。半小时没来请求就当它走了。 */
         const val IDLE_TIMEOUT_MS = 30 * 60 * 1000L

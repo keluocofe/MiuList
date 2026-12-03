@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,8 +57,10 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -98,6 +101,7 @@ import com.example.ui.theme.rememberContentMaxWidth
 import com.example.ui.theme.LocalCardRevealProgress
 import com.example.ui.theme.LocalWallpaperIsCustom
 import com.example.ui.components.AcademicCalendarDialog
+import com.example.ui.components.AddTimetableDialog
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.CategoryRulesDialog
 import com.example.ui.components.CloudAccountDialog
@@ -121,9 +125,15 @@ import com.example.ui.components.TaskCategoryManageDialog
 import com.example.ui.components.TaskCompleteConfirmDialog
 import com.example.ui.components.TaskEditorSheet
 import com.example.ui.components.TaskRulesDialog
+import com.example.ui.components.canPostNotifications
+import com.example.ui.components.openAppNotificationSettings
 import com.example.ui.components.WallpaperSettingDialog
+import com.example.ui.components.WeatherSettingsDialog
 import com.example.ui.components.WebSyncDialog
 import com.example.ui.components.WeekPickerDialog
+import com.example.ui.components.ZjuConfigDialog
+import com.example.ui.components.UsxDialog
+import com.example.ui.components.WidgetPinDialog
 import com.example.ui.screens.ChecklistScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ScheduleScreen
@@ -146,6 +156,8 @@ import com.example.ui.viewmodel.WebSyncUiState
 import com.example.ui.viewmodel.WebSyncViewModel
 import com.example.ui.viewmodel.WebSyncViewModelFactory
 import com.example.notification.NotificationNavigation
+import com.example.widget.WidgetPin
+import com.example.widget.WidgetRefresher
 import kotlinx.coroutines.flow.MutableStateFlow
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
@@ -179,8 +191,37 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("InvalidFragmentVersionForActivityResult")
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            // 「问过了」必须在**回调**里落位，不能提前到 launch 之前。
+            // 提前置位的后果：弹框因 Activity 重建、系统策略等原因没真正显示出来时，
+            // 标志已经是 true，之后每次冷启动都会跳过申请 —— 用户永久失去被询问的机会，
+            // 表现成「应用内提醒开关全开，却一条通知都收不到」。
+            notificationSettingsRepository().hasRequestedPostNotifications = true
             viewModel.onNotificationPermissionResult(granted)
         }
+
+    private fun notificationSettingsRepository() =
+        (application as MiuListApplication).container.notificationSettingsRepository
+
+    /**
+     * App 回到前台时让桌面小组件重画一次。
+     *
+     * 桌面卡片是一张**静态快照**：没人推它，它就永远停在最后一次渲染的画面上。
+     * 而「今天」是会变的 —— 跨过零点、或者用户翻到了某一天之后又隔了几天回来，
+     * 卡片上的日期和课表都可能已经过期。原来只有写库（勾选、保存、删除）才会刷新，
+     * 于是「打开 App 看一眼」这个最自然的动作对卡片毫无影响：界面里明明写着 11/28，
+     * 桌面还停在 11/25。
+     *
+     * 放在 onStart 而不是 onCreate：从后台切回来也要修。重绘后 Provider 会顺手
+     * 重排下一次唤醒闹钟（见 ScheduleWidgetProvider.onUpdate），这里不必单独再排。
+     */
+    override fun onStart() {
+        super.onStart()
+        // 循环待办先补齐（每天都在变），再刷组件 —— 顺序反了的话，刚生成的那条
+        // 要等到下一次刷新才在桌面出现。
+        viewModel.syncRecurringTasks()
+        // 广播给系统回调，不直接构造 Provider 实例 —— 原因见 WidgetRefresher 的注释。
+        runCatching { WidgetRefresher.refreshAll(applicationContext) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -188,7 +229,7 @@ class MainActivity : ComponentActivity() {
         // 处理通知带来的跳转。处理完会把 action 清掉，所以同进程内的
         // 配置变化重建不会再来一遍；进程被杀后由系统重新交付的那一次，
         // 仍然应该落到通知目标，而不是只恢复到最后停留的页面。
-        handleNotificationIntent(intent)
+        handleOpenIntent(intent)
         setContent {
             MyApplicationTheme {
                 MainApp(viewModel = viewModel, webSyncViewModel = webSyncViewModel)
@@ -207,16 +248,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        handleOpenIntent(intent)
     }
 
-    private fun handleNotificationIntent(intent: Intent?) {
+    /** 通知点击与桌面小组件点击共用：按 action + destination 把用户送到对应页面。 */
+    private fun handleOpenIntent(intent: Intent?) {
         if (intent?.action != NotificationNavigation.ACTION_OPEN) return
         val destination = intent.getStringExtra(NotificationNavigation.EXTRA_DESTINATION) ?: return
         val taskId = intent
             .getLongExtra(NotificationNavigation.EXTRA_TASK_ID, -1L)
             .takeIf { it > 0L }
-        viewModel.openFromNotification(destination, taskId)
+        // 外部入口的落点只能靠日志验证：跳错页时界面本身完全正常，
+        // 看不出是 extras 没送到，还是送到了没被消费。
+        android.util.Log.i("MiuWidgetDbg", "open external dest=$destination taskId=$taskId")
+        viewModel.openDestination(destination, taskId)
         // 消费掉 action：同一个 Activity 实例之后再被系统重建时，
         // 不会因为这条旧 Intent 又把用户送回通知目标。
         intent.action = null
@@ -229,12 +274,11 @@ class MainActivity : ComponentActivity() {
         ) {
             return
         }
-        val repository = (application as MiuListApplication)
-            .container.notificationSettingsRepository
+        val repository = notificationSettingsRepository()
         // 总开关关着就不要打断用户 —— 他明确表示过不需要提醒。
         if (!repository.read().enabled) return
         if (repository.hasRequestedPostNotifications) return
-        repository.hasRequestedPostNotifications = true
+        // 注意：标志不在这里置位，见 launcher 回调。
         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
@@ -606,6 +650,30 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
         }
     }
 
+    // 系统层面收不到通知时，界面其他部分一切正常，用户只会觉得「提醒从来不响」——
+    // 真正的开关藏在设置页那一行红字和通知弹层里，多数人不会翻到那里。
+    // 这里在进入应用时提示一次，并给一个直达系统设置的入口。
+    //
+    // `LaunchedEffect(Unit)` 保证每个进程只提示一次：滑动关掉之后不会反复来烦人。
+    // 总开关自己关掉时不提示 —— 那是用户明确表示过不需要提醒。
+    val notificationPermissionContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        val application = notificationPermissionContext.applicationContext as? MiuListApplication
+            ?: return@LaunchedEffect
+        if (!application.container.notificationSettingsRepository.read().enabled) {
+            return@LaunchedEffect
+        }
+        if (canPostNotifications(notificationPermissionContext)) return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "通知权限未开启，课程与待办提醒都不会响",
+            actionLabel = "去开启",
+            duration = SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            openAppNotificationSettings(notificationPermissionContext)
+        }
+    }
+
     // 「每次进入软件自动刷新天气」。
     //
     // 只挂 ViewModel 的 init 是不够的：Android 切到别的 App 再切回来时进程还活着，
@@ -662,14 +730,28 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
 
     // 切走清单页就收起搜索并清掉查询词：留着查询词会得到一个「看不见搜索框、
     // 却只有 3 条待办」的列表，用户无从判断是被筛了还是本来就只有 3 条。
+    //
+    // previousTab 记录进入设置页之前所在的标签页：从「更多」进设置后，
+    // 系统侧滑 / 返回键要退回上一页，而不是直接退出 App。
+    // 清单页、课表页等其它标签页的返回行为保持原样（默认退出）。
+    var previousTab by remember { mutableStateOf(NavigationTab.DASHBOARD) }
     LaunchedEffect(state.currentTab) {
         if (state.currentTab != NavigationTab.CHECKLIST) {
             searchVisible = false
             viewModel.setSearchQuery("")
         }
+        if (state.currentTab != NavigationTab.SETTINGS) {
+            previousTab = state.currentTab
+        }
         // 抽屉里的「设置」是切到设置页之后顺手收起的；换页之后还留着半屏面板
         // 会挡住新页面的第一眼内容。用户手动切 tab 时同理。
         moreDrawerVisible = false
+    }
+
+    // 仅设置页拦截返回：退回进入设置前的标签页。抽屉本身、抽屉里的各弹层
+    // 各自在 MoreDrawer / GlassOverlayHost / GlassBottomSheetHost 里接管返回。
+    BackHandler(enabled = state.currentTab == NavigationTab.SETTINGS) {
+        viewModel.setNavigationTab(previousTab)
     }
 
     // haze：整页内容当模糊源。浮岛导航是压在内容之上的，
@@ -853,9 +935,9 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
                                     // 不用重启也不用等下一次进设置页。
                                     taskCompleteConfirmEnabled = state.isTaskCompleteConfirmEnabled,
                                     onTaskCompleteConfirmChange = { viewModel.setTaskCompleteConfirmEnabled(it) },
-                                    // AQI 两套数都在 weather.json 里，拨开关只换显示，不重新联网。
-                                    aqiStandard = state.aqiStandard,
-                                    onAqiStandardChange = { viewModel.setAqiStandard(it) },
+                                    // AQI 口径 / 天气源 / 城市都收进「天气」弹层。
+                                    onOpenWeatherDialog = { viewModel.openWeatherDialog() },
+                                    weatherCityName = state.weatherLocation.name,
                                     // 「检查更新」：只有手动点才会联网。
                                     appVersion = BuildConfig.VERSION_NAME,
                                     isCheckingAppUpdate = state.isCheckingAppUpdate,
@@ -952,6 +1034,10 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
             // 下面这些都只是「在抽屉之上再开一层弹层」，所以不收抽屉：
             // 关掉弹层回到抽屉，接着还能点下一行。
             onOpenCloudAccount = { viewModel.openCloudAccountDialog() },
+            onOpenZjuConfig = { viewModel.openZjuConfigDialog() },
+            onOpenUsx = { viewModel.openUsxDialog() },
+            onOpenAddTimetable = { viewModel.openAddTimetableDialog() },
+            onOpenWidgetPin = { viewModel.openWidgetPinDialog() },
             onOpenAcademicCalendar = { viewModel.openAcademicCalendarDialog() },
             onOpenCourseCategory = { viewModel.openCourseCategoryDialog() },
             onOpenCategoryRules = { viewModel.openCategoryRulesDialog() },
@@ -1061,6 +1147,9 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
                 courses = state.courses,
                 customTypes = state.customTaskTypes,
                 preselectedCourseId = editor.preselectedCourseId,
+                initialRecurringRule = editor.recurringRule,
+                totalWeeks = state.totalWeeks,
+                hasSemester = state.semester != null,
                 onDismiss = { viewModel.closeTaskEditor() },
                 onCreateTaskType = { viewModel.openNewTaskTypeDialog() },
                 // 删完就把弹层收掉，否则它会停在一个已经不存在的待办上
@@ -1068,7 +1157,7 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
                     viewModel.closeTaskEditor()
                     viewModel.deleteTask(task)
                 },
-                onSave = { viewModel.saveTask(it) }
+                onSave = { task, rule -> viewModel.saveTask(task, rule) }
             )
         }
 
@@ -1166,6 +1255,42 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
             )
         }
 
+        // 「添加课程表」：课表 PDF / 截图 → OCR → 预览 → 写入。
+        // 与下面那个整机备份弹层共用 importPreview / importReport，但不会同时打开。
+        if (state.isAddTimetableDialogOpen) {
+            val contentResolver = LocalContext.current.contentResolver
+            AddTimetableDialog(
+                strategy = state.importStrategy,
+                preview = state.importPreview,
+                issues = state.importIssues,
+                recognitionNote = state.timetableRecognitionNote,
+                errorMessage = state.importError,
+                isBusy = state.isImporting,
+                report = state.importReport,
+                onStrategyChange = { viewModel.setImportStrategy(it) },
+                onPickDocument = { uri -> viewModel.importFromDocumentUri(uri, contentResolver) },
+                onCommit = { viewModel.commitImport() },
+                // 「完成」与「取消」都直接收起这一层：这一层只服务「这一次识别」，
+                // 留着空壳弹层等用户再点一次「关闭」是多一步无意义的动作。
+                onDismissReport = { viewModel.closeAddTimetableDialog() },
+                onDismiss = { viewModel.closeAddTimetableDialog() }
+            )
+        }
+
+        // 「添加到桌面」：应用内一键钉小组件。
+        //
+        // 走 `requestPinAppWidget` 而不是引导去桌面的小组件面板 ——
+        // HyperOS / MIUI 的面板会把第三方应用筛掉，那条路在这台机器上走不通。
+        // 请求发出后由桌面自己弹确认框，所以这里**不关弹层**：
+        // 用户可能想把两块都加上，一次点两次比关掉再进来省事。
+        // 成没成由弹层自己回头看（小米桌面失败时是静默的，见 WidgetPinDialog）。
+        if (state.isWidgetPinDialogOpen) {
+            WidgetPinDialog(
+                supported = WidgetPin.isSupported(LocalContext.current),
+                onDismiss = { viewModel.closeWidgetPinDialog() }
+            )
+        }
+
         // 本地提醒设置。和设置页里其它数据操作一样是一层弹层：
         // 设置页那一列只负责「点进来」，具体几项在这里摆开。
         if (state.isNotificationSettingsDialogOpen) {
@@ -1193,6 +1318,46 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
                 onResetDefault = { viewModel.resetToDefaultWallpaper() },
                 onUpdateDimOpacity = { opacity -> viewModel.setWallpaperDimOpacity(opacity) },
                 onUpdateSoftFocus = { value -> viewModel.setWallpaperSoftFocus(value) }
+            )
+        }
+
+        // 「天气」设置弹层：AQI 口径 / 天气源 / 所在城市。
+        if (state.isWeatherDialogOpen) {
+            WeatherSettingsDialog(
+                aqiStandard = state.aqiStandard,
+                onAqiStandardChange = { viewModel.setAqiStandard(it) },
+                sourceKind = state.weatherSourceKind,
+                onSourceKindChange = { viewModel.setWeatherSourceKind(it) },
+                location = state.weatherLocation,
+                onCityChange = { viewModel.setWeatherCity(it) },
+                onDismiss = { viewModel.setWeatherDialogOpen(false) }
+            )
+        }
+
+        // 「学在浙大」配置弹层：账号绑定入口与两个界面开关都收在这里。
+        if (state.isZjuConfigDialogOpen) {
+            ZjuConfigDialog(
+                boundStudentId = state.boundStudentId,
+                loginPromptSuppressed = state.isQuickLoginPromptSuppressed,
+                dashboardCardVisible = state.isCoursesTodoDashboardVisible,
+                onDismiss = { viewModel.setZjuConfigDialogOpen(false) },
+                onOpenAccount = { viewModel.openCloudAccountDialog() },
+                onLoginPromptSuppressedChange = { viewModel.setZjuSuppressLoginPrompt(it) },
+                onDashboardCardVisibleChange = { viewModel.setShowDashboardCourseTodo(it) }
+            )
+        }
+
+        // 「学在绍大」弹层：读学校校历网页 → 选学期导入。
+        if (state.isUsxDialogOpen) {
+            UsxDialog(
+                url = state.usxUrl,
+                isLoading = state.isUsxLoading,
+                error = state.usxError,
+                calendar = state.usxCalendar,
+                onUrlChange = { viewModel.setUsxUrl(it) },
+                onFetch = { viewModel.fetchUsxCalendar() },
+                onImport = { viewModel.importUsxTerm(it) },
+                onDismiss = { viewModel.closeUsxDialog() }
             )
         }
 
@@ -1254,6 +1419,7 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
 
         // 本学期校历
         if (state.isAcademicCalendarDialogOpen) {
+            val calendarResolver = LocalContext.current.contentResolver
             AcademicCalendarDialog(
                 semester = state.semester,
                 periodTable = state.periodTable,
@@ -1275,7 +1441,14 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
                 onSave = { sem, periods, noClass, makeup ->
                     viewModel.saveAcademicCalendar(sem, periods, noClass, makeup)
                 },
-                onDismiss = { viewModel.closeAcademicCalendarDialog() }
+                draft = state.calendarOcrDraft,
+                isDraftImporting = state.isCalendarImporting,
+                draftError = state.calendarImportError,
+                onCalendarDocument = { uri -> viewModel.importCalendarFromUri(uri, calendarResolver) },
+                onDismiss = {
+                    viewModel.clearCalendarOcrDraft()
+                    viewModel.closeAcademicCalendarDialog()
+                }
             )
         }
 

@@ -1,6 +1,7 @@
 package com.example.data.source.weather
 
 import com.example.data.calendar.AppZone
+import com.example.data.source.weather.seniverse.SeniverseWeatherSource
 import kotlinx.coroutines.test.runTest
 import okhttp3.Request
 import org.junit.Assert.assertEquals

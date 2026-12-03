@@ -84,30 +84,55 @@ class SecurityBaselineTest {
     // --------------------------------------------------------- 导出组件
 
     @Test
-    fun `只有启动器是导出组件`() {
+    fun `只有启动器别名与小组件是导出组件`() {
         val manifest = parse("src/main/AndroidManifest.xml")
 
         val exported = mutableListOf<Element>()
-        for (tag in listOf("activity", "service", "receiver", "provider")) {
+        // activity-alias 也是组件：两套可切换桌面图标各自是一个导出的启动器入口。
+        for (tag in listOf("activity", "activity-alias", "service", "receiver", "provider")) {
             for (element in manifest.childElements(tag)) {
                 if (element.getAttribute("android:exported") == "true") exported += element
             }
         }
 
+        // 白名单：MainActivity 本身 + 两个图标别名 + 两个桌面小组件的 AppWidgetProvider。
+        //
+        // 别名导出不是疏忽：它们是桌面真正点得到的 LAUNCHER 入口（MainActivity 自己
+        // 的 intent-filter 已经摘掉，否则桌面会多出一个默认图标）。targetActivity
+        // 都指向 MainActivity，没有新增任何可被外部调起的业务界面。
+        // 小组件 provider 导出同理：桌面进程要跨进程绑定并发 APPWIDGET_UPDATE。
+        val allowedExported = setOf(
+            ".MainActivity",
+            ".LauncherIconV",
+            ".LauncherIconUmbrella",
+            ".widget.ScheduleWidgetProvider",
+            ".widget.TodoWidgetProvider"
+        )
+        val names = exported.map { it.getAttribute("android:name") }.toSet()
+
         assertEquals(
-            "导出组件应当只有启动器那一个；多出来的任何一个都是能被外部调起的入口",
-            1,
-            exported.size
+            "导出组件只能是启动器（含两个图标别名）与两个小组件 provider；多出来的任何一个都是能被外部调起的入口",
+            allowedExported,
+            names
         )
 
-        val launcher = exported.single()
-        val hasLauncher = launcher.getElementsByTagName("category").let { categories ->
-            (0 until categories.length).any {
-                (categories.item(it) as Element).getAttribute("android:name") ==
-                    "android.intent.category.LAUNCHER"
+        val launchers = exported.filter { launcher ->
+            launcher.getElementsByTagName("category").let { categories ->
+                (0 until categories.length).any {
+                    (categories.item(it) as Element).getAttribute("android:name") ==
+                        "android.intent.category.LAUNCHER"
+                }
             }
         }
-        assertTrue("导出组件必须是启动器", hasLauncher)
+        assertEquals("两套图标对应两个启动器别名，不多不少", 2, launchers.size)
+        // 两个别名同时启用 = 桌面出现两个图标；同时禁用 = 应用点不开。
+        // 这里按 Manifest 的静态声明兜住「改配置时不小心把两个都设成 true」。
+        val enabled = launchers.filter { it.getAttribute("android:enabled") != "false" }
+        assertEquals("有且只有一个启动器入口处于启用状态", 1, enabled.size)
+        assertTrue(
+            "每个图标别名都必须指向 MainActivity",
+            launchers.all { it.getAttribute("android:targetActivity") == ".MainActivity" }
+        )
     }
 
     /**
@@ -122,13 +147,18 @@ class SecurityBaselineTest {
      *
      * 没有 FCM、没有第三方推送 SDK、没有后台定位、没有读取通知。
      * 这张表就是全部；多出任何一个都说明有人绕过「只申请必需权限」这条线。
+     *
+     * plus INSTALL_SHORTCUT：`requestPinAppWidget` 把小组件钉到桌面时，
+     * 小米桌面（HyperOS / MIUI）会先查这个 AppOp，不声明就静默拒绝、连提示都没有。
+     * 它只影响「我能不能往桌面放自己的快捷方式」，不涉及任何数据读取。
      */
     private val allowedPermissions = setOf(
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.INTERNET",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.SCHEDULE_EXACT_ALARM",
-        "android.permission.RECEIVE_BOOT_COMPLETED"
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.INSTALL_SHORTCUT"
     )
 
     @Test

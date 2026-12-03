@@ -52,7 +52,7 @@ python tools/pc-web/launcher.py --phone http://192.168.1.20:8777
 ```
  网页端地址   http://127.0.0.1:8777/
  手机地址     等待发现…
- 本地快照     C:\Users\<你>\AppData\Local\MiuList\web-state.bin（已用 DPAPI 加密）
+ 本地快照     %LOCALAPPDATA%\MiuList\web-state.bin（已用 DPAPI 加密）
 ```
 
 **关掉这个窗口就等于关掉网页端。** 双击第二次不会起两个 —— 它会发现

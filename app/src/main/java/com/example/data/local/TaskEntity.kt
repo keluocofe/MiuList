@@ -100,7 +100,20 @@ data class TaskEntity(
      * 都判负，等于「历史待办永远被别人导出的文件覆盖」。
      */
     @ColumnInfo(defaultValue = "0")
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    /**
+     * 这条待办属于哪条循环规则（[RecurringRuleEntity.id]）。0 = 不是循环生成的。
+     *
+     * 只用来把「这条待办是从哪套循环来的」带回编辑弹层 —— 用户点开一条循环待办时，
+     * 左下角那颗按钮要显示当前的循环设置、而不是当成一条普通待办重新设一遍。
+     * **不参与去重**：去重靠 [RecurringRuleEntity.lastGeneratedEpochDay]。
+     *
+     * [defaultValue] 必须显式声明，理由同 [week] / [syncUid]：
+     * `MIGRATION_12_13` 用 `ALTER TABLE ... DEFAULT 0` 加这一列，Room 拿实体声明的
+     * 默认值反查老库结构，不写会报 schema 不一致。
+     */
+    @ColumnInfo(defaultValue = "0")
+    val recurringRuleId: Long = 0L
 ) {
     companion object {
         /**

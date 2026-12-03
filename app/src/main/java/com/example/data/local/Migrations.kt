@@ -20,7 +20,11 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
 
         // 1. 课程自然键（重复导入的幂等基础）
         //    SQLite 要求给已有行的表加 NOT NULL 列时必须带默认值。
-        //    实体侧没有 @ColumnInfo(defaultValue=...)，Room 校验时空默认值视为通过。
+        //    实体侧 [CourseEntity.dedupeKey] **同样**声明了 @ColumnInfo(defaultValue = "")：
+        //    Room 拿数据库里实际存在的默认值去校验实体，两边一旦不一致，
+        //    升级时会直接抛 IllegalStateException（这正是移除 destructive fallback 的代价）。
+        //    这里原先的注释写的是「实体侧没有 defaultValue」，与实体声明相反 ——
+        //    照着它去改实体，正好会把这个坑踩实。
         db.execSQL("ALTER TABLE courses ADD COLUMN dedupeKey TEXT NOT NULL DEFAULT ''")
         db.execSQL(
             """
@@ -474,6 +478,51 @@ val MIGRATION_11_12 = object : Migration(11, 12) {
         )
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS `index_exams_startAt` ON `exams` (`startAt`)"
+        )
+    }
+}
+
+/**
+ * 12 → 13：循环待办。
+ *
+ * 两件事：
+ * 1. 新表 `recurring_rules` —— 规则独立成表，每日扫描只读这张小表（理由见实体注释）；
+ * 2. `tasks` 增列 `recurringRuleId` —— 只用来把「这条待办属于哪套循环」带回编辑弹层。
+ *
+ * 列顺序与默认值必须和 Room 从实体生成的一致，否则 `validateMigration` 会抛
+ * `IllegalStateException: Migration didn't properly handle`。
+ * `notnull` 用 `INTEGER NOT NULL` 表达（SQLite 里 `NOT NULL` 就是它的 notNull = true）。
+ */
+val MIGRATION_12_13 = object : Migration(12, 13) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `recurring_rules` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `title` TEXT NOT NULL,
+                `description` TEXT NOT NULL,
+                `taskType` TEXT NOT NULL,
+                `priority` TEXT NOT NULL,
+                `courseId` INTEGER NOT NULL,
+                `courseName` TEXT NOT NULL,
+                `courseCategory` TEXT NOT NULL,
+                `courseColorHex` TEXT NOT NULL,
+                `startWeek` INTEGER NOT NULL,
+                `endWeek` INTEGER NOT NULL,
+                `weekParity` INTEGER NOT NULL,
+                `weekdays` TEXT NOT NULL,
+                `dueDayMode` INTEGER NOT NULL,
+                `dueHour` INTEGER NOT NULL,
+                `dueMinute` INTEGER NOT NULL,
+                `enabled` INTEGER NOT NULL,
+                `lastGeneratedEpochDay` INTEGER NOT NULL,
+                `createdAt` INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        // 老待办一律 0（不是循环生成的）。不建索引：只按 id 点查，从不做范围扫描。
+        db.execSQL(
+            "ALTER TABLE `tasks` ADD COLUMN `recurringRuleId` INTEGER NOT NULL DEFAULT 0"
         )
     }
 }

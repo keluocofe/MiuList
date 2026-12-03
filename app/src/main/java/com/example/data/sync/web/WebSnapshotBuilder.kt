@@ -175,6 +175,8 @@ class WebSnapshotBuilder(
             weekday = EpochDays.dayOfWeek1To7(today),
             deviceName = deviceName(),
             appVersion = appVersion(),
+            // 顶栏那一行：与 App 取同一个来源（semesters.name），不是从校历拼的。
+            semesterName = calendarRepo.semesterOnce()?.name.orEmpty(),
             latestEditAt = tasks.maxOfOrNull { it.updatedAt } ?: 0L,
             utcOffsetMinutes = AppZone.ZONE.rules.getOffset(java.time.Instant.now()).totalSeconds / 60,
             // 手机这一端**总是完整的一份**：课程、考试、分类三块都有权威内容。

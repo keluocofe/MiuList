@@ -8,7 +8,9 @@ import com.example.data.codec.ScheduleCodec
 import com.example.data.local.AppDatabase
 import com.example.data.model.CategoryRule
 import com.example.data.model.CourseCategory
+import com.example.data.recurring.RecurringTaskGenerator
 import com.example.data.repository.AcademicCalendarRepository
+import com.example.data.repository.RecurringRuleRepository
 import com.example.data.repository.AqiStandardPreference
 import com.example.data.repository.CourseRepository
 import com.example.data.repository.ExamRepository
@@ -19,14 +21,20 @@ import com.example.data.repository.TaskCompleteConfirmPreference
 import com.example.data.repository.TaskRepository
 import com.example.data.repository.TaskTypeRepository
 import com.example.data.repository.WallpaperRepository
+import com.example.data.repository.WeatherPreference
+import com.example.data.repository.WeatherSourceKind
+import com.example.data.repository.ZjuPreference
 import com.example.data.source.zju.CalendarUpdateService
 import com.example.data.source.zju.CoursesTodoCache
 import com.example.data.source.zju.ZjuCalendarSource
 import com.example.data.source.zju.ZjuCoursesClient
+import com.example.data.source.local.LocalDocumentImporter
 import com.example.data.source.zju.ZjuImportService
 import com.example.data.source.weather.DailyWeather
-import com.example.data.source.weather.SeniverseWeatherSource
+import com.example.data.source.weather.seniverse.SeniverseWeatherSource
+import com.example.data.source.weather.openmeteo.OpenMeteoWeatherSource
 import com.example.data.source.weather.WeatherCache
+import com.example.data.source.weather.WeatherLocation
 import com.example.data.source.weather.WeatherService
 import com.example.data.security.SecureAccountStorage
 import com.example.data.sync.ScheduleSyncManager
@@ -53,9 +61,25 @@ import java.io.File
  */
 class AppContainer(context: Context) {
 
-    private val appContext = context.applicationContext
+    val appContext = context.applicationContext
 
     val database: AppDatabase by lazy { AppDatabase.getDatabase(appContext) }
+
+    /**
+     * 循环待办的每日补齐。挂在「回到前台」上，靠规则里的日期标记去重（见生成器注释），
+     * 所以重复调用是安全的。
+     */
+    val recurringRuleRepository: RecurringRuleRepository by lazy {
+        RecurringRuleRepository(database.recurringRuleDao())
+    }
+
+    val recurringTaskGenerator: RecurringTaskGenerator by lazy {
+        RecurringTaskGenerator(
+            ruleDao = database.recurringRuleDao(),
+            taskDao = database.taskDao(),
+            calendarRepository = calendarRepository
+        )
+    }
 
     val courseRepository: CourseRepository by lazy {
         CourseRepository(
@@ -147,6 +171,12 @@ class AppContainer(context: Context) {
     val aqiStandardPreference: AqiStandardPreference by lazy {
         AqiStandardPreference(appContext)
     }
+
+    /**
+     * 「学在浙大」界面偏好：是否抑制登录提示、总览是否显示学在浙大卡片。
+     * 同样是偏好而不是数据，与 [QuickGeneratePreference] 一类。
+     */
+    val zjuPreference: ZjuPreference by lazy { ZjuPreference(appContext) }
 
     /**
      * 本地提醒的偏好与投递记录。
@@ -284,6 +314,11 @@ class AppContainer(context: Context) {
         )
     }
 
+    /** 学在绍大：从校内静态校历网页读取学期与作息。 */
+    val usxCalendarSource: com.example.data.source.usx.UsxCalendarSource by lazy {
+        com.example.data.source.usx.UsxCalendarSource()
+    }
+
     val zjuImportService: ZjuImportService by lazy {
         ZjuImportService(
             calendarSource = zjuCalendarSource,
@@ -295,9 +330,31 @@ class AppContainer(context: Context) {
         ZjuCoursesClient()
     }
 
+    /**
+     * 本地课表截图导入：OCR 解析后产出与文件导入同形的 v2 JSON，
+     * 走 [importService] 那条既有「预览 → 提交」管线。
+     */
+    val localDocumentImporter: LocalDocumentImporter by lazy {
+        LocalDocumentImporter(codec = codec)
+    }
+
     val coursesTodoCache: CoursesTodoCache by lazy {
         CoursesTodoCache(appContext)
     }
+
+    /**
+     * 天气源与所在城市偏好（AQI 口径另见 [aqiStandardPreference]）。
+     */
+    val weatherPreference: WeatherPreference by lazy { WeatherPreference(appContext) }
+
+    /** 天气缓存文件被容器内所有天气服务共用；换源 / 换城市前要清掉它。 */
+    private val weatherCache = WeatherCache(File(appContext.filesDir, WeatherCache.FILE_NAME))
+
+    /**
+     * 清掉本地天气缓存。切换天气源或所在城市后调用：旧缓存属于旧源 / 旧城市，
+     * 不清的话会被当成「今天还新鲜」直接显示，只把地名换成新城市，温度还是旧的。
+     */
+    fun clearWeatherCache() = weatherCache.clear()
 
     /**
      * 总览页当天的天气。
@@ -314,11 +371,49 @@ class AppContainer(context: Context) {
      * 天气走托管而不是客户端直连心知，是因为直连就得把私钥塞进 APK。
      * 天气走托管而不是客户端直连 Open-Meteo，是因为用户要的是**地面观测**，
      * 而 Open-Meteo 给的是数值模式。空气则两边都无所谓，托管那份本来就是它。
+     *
+     * ## 不能写成 `by lazy`
+     *
+     * 它原本是 `by lazy { buildWeatherService(sourceKind, location) }`，等于把
+     * **首次启动时**的源与城市永久固化下来。界面在用户切换天气源后会自己重建一份
+     * （见 `MainViewModel.currentWeatherService`），但提醒那条链路
+     * （[weatherLineForReminder]）读的是这里，于是出现「界面显示新源的数据、
+     * 每天早晨那条汇总里的天气却是旧源/旧城市」—— 两者都"有值"，用户根本发现不了。
+     *
+     * 现在按「源 + 城市」做键：偏好没变就复用同一实例（不重复建客户端），
+     * 变了就重建。所有调用方拿到的都是当前偏好，不存在快照。
      */
-    val weatherService: WeatherService by lazy {
-        WeatherService(
-            source = SeniverseWeatherSource(),
-            cache = WeatherCache(File(appContext.filesDir, WeatherCache.FILE_NAME))
+    private val weatherServiceLock = Any()
+    private var weatherServiceKey: String? = null
+    private var weatherServiceCached: WeatherService? = null
+
+    val weatherService: WeatherService
+        get() = synchronized(weatherServiceLock) {
+            val kind = weatherPreference.sourceKind
+            val location = weatherPreference.location
+            val key = "$kind|${location.name}|${location.latitude}|${location.longitude}"
+            weatherServiceCached?.takeIf { weatherServiceKey == key }?.let { return it }
+            buildWeatherService(kind, location).also {
+                weatherServiceKey = key
+                weatherServiceCached = it
+            }
+        }
+
+    /**
+     * 按用户选的天气源与城市重新构建一份服务。
+     *
+     * 偏好一改，源与地点都可能变；旧服务手里那份缓存外壳是按旧源写的，重建一次
+     * 比在服务里再挂一层可变引用简单，也不会让两个源共用一个缓存文件。
+     */
+    fun buildWeatherService(kind: WeatherSourceKind, location: WeatherLocation): WeatherService {
+        val source = when (kind) {
+            WeatherSourceKind.HOSTED_SENIVERSE -> SeniverseWeatherSource()
+            WeatherSourceKind.OPEN_METEO -> OpenMeteoWeatherSource()
+        }
+        return WeatherService(
+            source = source,
+            cache = weatherCache,
+            location = location
         )
     }
 

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -119,6 +120,14 @@ fun MoreDrawer(
     state: MainUiState,
     onDismiss: () -> Unit,
     onOpenCloudAccount: () -> Unit,
+    /** 打开「学在浙大」配置弹层（账号绑定 + 两个界面开关）。 */
+    onOpenZjuConfig: () -> Unit,
+    /** 打开「学在绍大」弹层（校内校历网页读取与导入）。 */
+    onOpenUsx: () -> Unit,
+    /** 打开「添加课程表」弹层（课表 PDF / 截图 OCR）。 */
+    onOpenAddTimetable: () -> Unit,
+    /** 打开「添加到桌面」弹层（应用内一键钉小组件）。 */
+    onOpenWidgetPin: () -> Unit,
     onOpenAcademicCalendar: () -> Unit,
     onOpenCourseCategory: () -> Unit,
     onOpenCategoryRules: () -> Unit,
@@ -240,22 +249,49 @@ fun MoreDrawer(
 
                         DrawerRow(
                             icon = Icons.Outlined.CloudSync,
-                            // 原来写「浙大学号」：这一行下面挂着的其实是**浙大教务账号**
-                            // （统一身份认证 + 学期），不止一个学号。
-                            // 用「ZJU」这个缩写，行的标题就只说「哪个服务」，
-                            // 下面那行仍然是具体状态（学号 / 未绑定）。
-                            title = "ZJU",
+                            // 原来只写「ZJU」：这一行下面挂着的不只是教务账号，
+                            // 还有登录提示与总览卡片两个配置，所以合并成「学在浙大」配置入口。
+                            title = "学在浙大",
                             detail = if (state.boundStudentId == null) {
-                                "未绑定 · 点此登录浙大教务"
+                                "未绑定 · 点此配置账号与显示"
                             } else {
                                 state.boundStudentId
                             },
                             detailMuted = state.boundStudentId == null,
                             testTag = "drawer_account_row",
-                            onClick = onOpenCloudAccount
+                            onClick = onOpenZjuConfig
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
+
+                        DrawerRow(
+                            icon = Icons.Outlined.School,
+                            title = "学在绍大",
+                            detail = "读学校校历网页 · 导入学期与作息",
+                            detailMuted = true,
+                            testTag = "drawer_usx_row",
+                            onClick = onOpenUsx
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        // 「添加课程表」= 课表 PDF / 截图 OCR。
+                        //
+                        // 它原来藏在「设置 → 数据导入 / 导出」的第三个按钮里，
+                        // 和「导出 / 导入 / 整机同步」挤在一起 —— 那三个是搬备份的动作，
+                        // 而这一行是「把课表弄进 App」，是新用户的第一步。
+                        // 摆在这里，和上面两行「学在浙大 / 学在绍大」构成同一组：
+                        // 三个都是「课表从哪来」，三条路各有各的适用范围。
+                        DrawerRow(
+                            icon = Icons.Outlined.CalendarMonth,
+                            title = "添加课程表",
+                            detail = "课表 PDF / 截图识别 · 预览后写入",
+                            detailMuted = true,
+                            testTag = "drawer_add_timetable_row",
+                            onClick = onOpenAddTimetable
+                        )
+
+                        Spacer(modifier = Modifier.height(CardBlockGap))
 
                         DrawerRow(
                             icon = Icons.Outlined.CalendarMonth,
@@ -394,6 +430,21 @@ fun MoreDrawer(
                 item {
                     Spacer(modifier = Modifier.height(CardBlockGap))
                     DrawerSectionLabel("其他")
+
+                    // 小组件。**必须留在应用内**：正常的添加路径是桌面长按 →「小组件」，
+                    // 但 HyperOS / MIUI 的面板会筛掉第三方应用（这台机器上逐屏扫完
+                    // 39 个应用都没有 MiuList），那条路在用户手里是走不通的。
+                    // 这一行走 `requestPinAppWidget`，由桌面直接弹确认框。
+                    DrawerRow(
+                        icon = Icons.Outlined.Widgets,
+                        title = "添加到桌面",
+                        detail = "课程表 / 待办小组件 · 一键钉到桌面",
+                        detailMuted = true,
+                        testTag = "drawer_widget_pin_row",
+                        onClick = onOpenWidgetPin
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     // 网页端。**放在设置之前**：它是一个「别的设备要用 MiuList」的入口，
                     // 与课表、分类、规则这些「我自己的数据怎么组织」不是一类事。

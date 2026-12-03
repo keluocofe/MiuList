@@ -18,9 +18,10 @@ import androidx.room.RoomDatabase
         NoClassDayEntity::class,
         MakeupDayEntity::class,
         CustomTaskTypeEntity::class,
-        ExamEntity::class
+        ExamEntity::class,
+        RecurringRuleEntity::class
     ],
-    version = 12,
+    version = 13,
     // 导出 schema 是 MigrationTestHelper 的前提：没有它就只能靠手点验证迁移
     exportSchema = true
 )
@@ -34,6 +35,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun calendarDao(): CalendarDao
     abstract fun customTaskTypeDao(): CustomTaskTypeDao
     abstract fun examDao(): ExamDao
+    abstract fun recurringRuleDao(): RecurringRuleDao
 
     companion object {
         const val NAME = "course_todo_database"
@@ -54,7 +56,8 @@ abstract class AppDatabase : RoomDatabase() {
                     // 升级立刻发现，清空则悄无声息。
                     .addMigrations(
                         MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
-        MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12
+        MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .build()
                 INSTANCE = instance

@@ -63,7 +63,7 @@ class TaskEditorSheetTitleTest {
                 onDismiss = {},
                 onCreateTaskType = {},
                 onDelete = {},
-                onSave = {}
+                onSave = { _, _ -> }
             )
         }
     }

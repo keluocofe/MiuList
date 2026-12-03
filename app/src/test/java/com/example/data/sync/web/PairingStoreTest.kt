@@ -322,6 +322,37 @@ class PairingStoreTest {
         assertFalse("到上限之后不能再接新的", store.canAcceptMore())
     }
 
+    /**
+     * 时间戳超前时**不能留下重放窗口**。
+     *
+     * 曾经的实现是 `abs(now - ts) > TS_WINDOW_MS` 拒绝 + 「nonce 按当前时刻保留 90 秒」。
+     * 两者基准不同：ts 超前时，时间戳的有效期能拖到 `ts + 90`，而 nonce 在
+     * `首次验证时刻 + 90` 就被清掉，中间那一段（最长等于超前的量）里
+     * **nonce 已作废、时间戳仍合法**，同一条请求可以被再放一次。
+     *
+     * 这条用例卡的就是那段窗口：把时钟往后推 91 秒、重放同一个 nonce。
+     */
+    @Test
+    fun `时间戳超前的请求 - nonce 作废后也不能重放`() {
+        val store = store()
+        val device = newDevice(store)
+        val nonce = "replay-1"
+        // 客户端时钟比服务端快 20 秒，仍在允许范围内。
+        val ts = now + 20_000L
+        val sig = WebCrypto.signRequest(device.keys, "GET", "/api/snapshot", ts, nonce, ByteArray(0))
+        assertTrue(
+            "首次请求应当通过",
+            store.verify(device.deviceId, "GET", "/api/snapshot", ts, nonce, sig, ByteArray(0))
+        )
+
+        // 91 秒后：按旧实现 nonce 已被清、时间戳却还差 19 秒才失效。
+        now += 91_000L
+        assertFalse(
+            "同一个 nonce 一律不许二次使用，无论时间戳还剩多少余量",
+            store.verify(device.deviceId, "GET", "/api/snapshot", ts, nonce, sig, ByteArray(0))
+        )
+    }
+
     @Test
     fun `设备空闲到期会连持久化那份一起清掉`() {
         var expired: String? = null

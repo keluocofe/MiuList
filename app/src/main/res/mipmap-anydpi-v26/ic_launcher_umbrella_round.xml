@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  雨伞四叶草：自适应启动器图标。
+  图案铺满 108dp 的 background，foreground 全透明 —— 原因见
+  tools/generate_launcher_icons.py 的文件头。不设 monochrome。
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_umbrella_background" />
+    <foreground android:drawable="@drawable/ic_launcher_transparent" />
+</adaptive-icon>

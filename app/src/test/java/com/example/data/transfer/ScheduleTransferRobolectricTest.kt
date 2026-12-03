@@ -156,11 +156,12 @@ class ScheduleTransferRobolectricTest {
      * 一份 v2 文档。`calendar` 与 `termRef` 默认留空 ——
      * 「只带课程、不带校历」是最常见的一种形状，必须默认能导进来。
      */
-private fun document(
+    private fun document(
         courses: String,
         calendar: String = "",
         termRef: String = "",
-        categoryRules: String = ""
+        categoryRules: String = "",
+        source: String = "manual"
     ): String {
         val timetableBody = listOf(termRef, """"courses": [ $courses ]""")
             .filter { it.isNotBlank() }
@@ -169,7 +170,7 @@ private fun document(
         return """
         {
           "schemaVersion": 2,
-          "provenance": { "source": "manual", "generator": "test" },
+          "provenance": { "source": "$source", "generator": "test" },
           "calendar": { $calendar },
           "timetable": { $timetableBody } $rulesBody
         }
@@ -761,6 +762,40 @@ private fun document(
         c.importService.commit(preview as PreviewResult.Ready)
 
         assertNull("REPLACE 下文件没带校历 = 清空为未配置", c.calendarRepository.semesterOnce())
+    }
+
+    /**
+     * 与上一条相反：**本地识别出来的课表**（PDF / 截图 OCR）替换时不碰学期。
+     *
+     * 那份文件里只有课程，学期是用户从校历网页导入或手动配的
+     * （「第 1 周 = 9 月 14 日」），跟这张 PDF 没有任何关系。清掉它，
+     * 课全在、周次全错位 —— 真机上就撞到过：导完课表从「第 10 周」变成「第 6 周」。
+     */
+    @Test
+    fun `replace keeps the calendar when the file only carries courses from local ocr`() = runBlocking {
+        val c = container()
+        reset(c)
+        c.calendarRepository.saveCalendar(
+            semester = com.example.data.local.SemesterEntity(
+                name = "2026-2027学年第一学期", startEpochDay = 0L, firstMondayEpochDay = 0L,
+                endEpochDay = 100L, totalWeeks = 20
+            ),
+            periods = emptyList(), noClass = emptyList(), makeup = emptyList(),
+            replacePeriods = false, replaceNoClass = false, replaceMakeup = false
+        )
+        assertNotNull(c.calendarRepository.semesterOnce())
+
+        val json = document(
+            courseJson("识别出的课程"),
+            source = com.example.data.source.local.LocalDocumentImporter.SOURCE
+        )
+        val preview = c.importService.preview(json, ImportStrategy.REPLACE)
+        c.importService.commit(preview as PreviewResult.Ready)
+
+        assertNotNull(
+            "本地识别的课表只换课程，学期是用户自己配的，不该被清掉",
+            c.calendarRepository.semesterOnce()
+        )
     }
 
     @Test

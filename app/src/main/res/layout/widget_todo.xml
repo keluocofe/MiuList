@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  待办小组件：Material You 卡片，左侧可上下滑动的待办胶囊列表，右侧未完成总数 + 添加入口。
+
+  同课表组件一样，根容器用 RelativeLayout：列表要「从顶部一直铺到底部、右边让开
+  数字栏」，这是纯方位关系，不涉及权重测量，在桌面进程里也不会算出 0 高度。
+
+  ListView 的数据由 TodoWidgetService 提供。改前这里是静态 LinearLayout 且最多 4 条，
+  多出来的待办直接看不见，也没有任何「还有更多」的提示。
+-->
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_todo_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_card_bg"
+    android:padding="12dp">
+
+    <!-- 右侧：未完成数量 + 添加（点击区在 Provider 里挂整张卡片，这里只是视觉） -->
+    <LinearLayout
+        android:id="@+id/widget_todo_side"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentEnd="true"
+        android:layout_centerVertical="true"
+        android:orientation="vertical"
+        android:gravity="center">
+
+        <TextView
+            android:id="@+id/widget_todo_count"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="30sp"
+            android:textStyle="bold"
+            android:gravity="center"
+            android:singleLine="true" />
+
+        <TextView
+            android:id="@+id/widget_todo_add"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/widget_accent_ink"
+            android:textSize="26sp"
+            android:textStyle="bold"
+            android:gravity="center"
+            android:text="+" />
+    </LinearLayout>
+
+    <ListView
+        android:id="@+id/widget_todo_list"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentTop="true"
+        android:layout_alignParentBottom="true"
+        android:layout_toStartOf="@id/widget_todo_side"
+        android:layout_marginEnd="8dp"
+        android:divider="@null"
+        android:dividerHeight="0dp"
+        android:scrollbars="none"
+        android:listSelector="@android:color/transparent" />
+
+    <TextView
+        android:id="@+id/widget_todo_empty"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentTop="true"
+        android:layout_alignParentBottom="true"
+        android:layout_toStartOf="@id/widget_todo_side"
+        android:layout_marginEnd="8dp"
+        android:gravity="center_vertical"
+        android:textColor="@color/widget_text_secondary"
+        android:textSize="12sp"
+        android:text="没有未完成待办"
+        android:visibility="gone" />
+
+</RelativeLayout>

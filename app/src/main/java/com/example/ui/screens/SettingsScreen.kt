@@ -38,8 +38,10 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.ImportExport
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -48,7 +50,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,6 +71,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +82,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.canPostNotifications
 import com.example.data.source.weather.AqiStandard
+import com.example.ui.components.AppIconDialog
+import com.example.ui.components.WidgetRefreshDialog
+import com.example.ui.components.canScheduleExactAlarms
 import com.example.ui.components.CompactSwitch
 import com.example.ui.components.islandBottomInset
 import com.example.ui.theme.CardBlockGap
@@ -135,9 +146,10 @@ fun SettingsScreen(
     /** 「完成待办前要不要先确认」。关掉之后点圆圈不再弹确认框。 */
     taskCompleteConfirmEnabled: Boolean = true,
     onTaskCompleteConfirmChange: (Boolean) -> Unit = {},
-    /** 天气块最后一行显示哪套 AQI。 */
-    aqiStandard: AqiStandard = AqiStandard.CN,
-    onAqiStandardChange: (AqiStandard) -> Unit = {},
+    /** 打开「天气」设置弹层（AQI 口径 / 天气源 / 所在城市）。 */
+    onOpenWeatherDialog: () -> Unit = {},
+    /** 当前所选城市名，显示在天气行尾。 */
+    weatherCityName: String = "",
     /** 当前版本号，显示在「关于」那一行。 */
     appVersion: String = "",
     /** 正在检查更新（按钮显示「检查中…」并禁用）。 */
@@ -146,6 +158,43 @@ fun SettingsScreen(
     onCheckAppUpdate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // 「应用图标」是本地弹层，状态留在这一页就够了：切换本身由 PackageManager
+    // 持久化，弹层关掉、页面重建都不影响桌面上已经是哪一套。
+    //
+    // **弹层调用必须放在 LazyColumn 之后**（见函数末尾）：GlassOverlayHost 是
+    // 同窗口 overlay，不是独立窗口 —— 先声明的兄弟节点画在下层。放前面的话
+    // 弹层整个被压在设置页底下：玻璃页面透出弹层的影子，点击则全部落到上层
+    // 的设置项上，看起来就是「弹窗半透明、点哪儿都穿透」。
+    var showAppIconDialog by remember { mutableStateOf(false) }
+
+    // 「小组件刷新」同理：它只改系统调度状态，不碰业务数据，状态留在这一页足够。
+    var showWidgetRefreshDialog by remember { mutableStateOf(false) }
+
+    // 两个**系统级**权限的状态提到页面层，回到前台时重算。
+    //
+    // 原先它们是在各自 `item {}` 里现算的：LazyColumn 的 item 会跳过「输入没变」的
+    // 重组，而权限位是系统状态、不是 Compose 的 State —— 用户去系统设置授权完返回，
+    // 行尾那行红字还在，看起来像「授权没生效」。提上来之后这两行跟着状态走，
+    // 「小组件刷新」和「通知提醒」都能及时变。
+    val permissionContext = LocalContext.current
+    var exactAlarmsAllowed by remember {
+        mutableStateOf(canScheduleExactAlarms(permissionContext))
+    }
+    var notificationsAllowed by remember {
+        mutableStateOf(canPostNotifications(permissionContext))
+    }
+    val permissionLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(permissionLifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                exactAlarmsAllowed = canScheduleExactAlarms(permissionContext)
+                notificationsAllowed = canPostNotifications(permissionContext)
+            }
+        }
+        permissionLifecycle.lifecycle.addObserver(observer)
+        onDispose { permissionLifecycle.lifecycle.removeObserver(observer) }
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -172,24 +221,40 @@ fun SettingsScreen(
         }
 
         item {
-            // 两套 AQI 的**数值**不一样，不只是标签。天气块两套都用
-            // “空气 + 等级 + 数值”的自然文案 —— 哪一套正在用，由行尾那颗绿按钮说出来。
-            SettingsAqiCard(
+            // 天气：AQI 口径、天气源、所在城市都收进这个弹层。
+            SettingsActionCard(
                 icon = Icons.Outlined.Cloud,
-                title = "空气质量 AQI",
-                standard = aqiStandard,
-                onStandardChange = onAqiStandardChange
+                title = "天气",
+                actionTestTag = "open_weather_row",
+                statusText = weatherCityName.ifBlank { null },
+                onAction = onOpenWeatherDialog
             )
         }
 
         item {
             // 提醒和「待办完成确认」一样属于每天都会碰到的偏好，所以排在数据类操作之前。
             // 它本身是一项独立功能，不塞进别的卡片里当一行开关。
+            // 必须**显式显示出来** —— 应用内三个开关全开、系统层面被关着时，
+            // 界面若不提示，用户只会认为「提醒功能坏了」。
             SettingsActionCard(
                 icon = Icons.Outlined.Notifications,
                 title = "通知提醒",
                 actionTestTag = "open_notification_settings_row",
+                subtitle = if (notificationsAllowed) null else "系统通知未开启 · 点此开启",
                 onAction = onOpenNotificationDialog
+            )
+        }
+
+        item {
+            // 和「通知提醒」同一类问题：应用内一切正常，断的是系统那一层。
+            // 桌面卡片停更时，用户在这里能看到是闹钟没授权还是作业被清掉，
+            // 并且当场重排 —— 不用去猜「重启一下试试」。
+            SettingsActionCard(
+                icon = Icons.Outlined.Widgets,
+                title = "小组件刷新",
+                actionTestTag = "open_widget_refresh_row",
+                subtitle = if (exactAlarmsAllowed) null else "精确闹钟未授权 · 下课时可能晚约 20 分钟",
+                onAction = { showWidgetRefreshDialog = true }
             )
         }
 
@@ -217,6 +282,17 @@ fun SettingsScreen(
                 title = "自定义壁纸",
                 actionTestTag = "open_wallpaper_row",
                 onAction = onOpenWallpaperDialog
+            )
+        }
+
+        item {
+            // 和壁纸同属「外观」一类，挨着放。两套图标都是同一套设计语言的变体，
+            // 切换走 activity-alias，不碰任何业务数据。
+            SettingsActionCard(
+                icon = Icons.Outlined.Palette,
+                title = "应用图标",
+                actionTestTag = "open_app_icon_row",
+                onAction = { showAppIconDialog = true }
             )
         }
 
@@ -472,6 +548,15 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(30.dp))
         }
     }
+
+    // 弹层放在内容**之后**声明：后声明的兄弟节点画在上层、也先被命中。
+    if (showAppIconDialog) {
+        AppIconDialog(onDismiss = { showAppIconDialog = false })
+    }
+
+    if (showWidgetRefreshDialog) {
+        WidgetRefreshDialog(onDismiss = { showWidgetRefreshDialog = false })
+    }
 }
 
 private const val MIULIST_REPO_URL = "https://github.com/chenqianyu486-sys/MiuList"
@@ -567,6 +652,14 @@ private fun SettingsActionCard(
      * 按钮没了，状态提示得留下。
      */
     statusText: String? = null,
+    /**
+     * 标题下方的一行状态说明。
+     *
+     * 用于「这一行本身是开的，但外部条件不满足」的情况 —— 典型是通知：
+     * 应用内三个开关全开，系统层面的通知权限却被关着。不写出来，用户只会觉得
+     * 「提醒功能坏了」，而不是「去系统设置里开一下」。
+     */
+    subtitle: String? = null,
     onAction: () -> Unit
 ) {
     Card(
@@ -592,11 +685,20 @@ private fun SettingsActionCard(
             ) {
                 SettingsIconTile(icon)
                 Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -676,60 +778,16 @@ private fun SettingsChevron(enabled: Boolean, modifier: Modifier = Modifier) {
 }
 
 /**
- * 空气质量标准那一项：标题 + 行尾**两颗按钮**。
+ * 连体控件里的一档。
  *
- * **为什么不是开关**：一颗开关只说「开 / 关」，用户得靠标题去猜「开」的是哪一套
- * —— 原来那行标题就被迫写成「空气质量用美国 AQI」，一句要绕的句子。这里把两套标准
- * 的名字直接写成两颗按钮（左「中国」、右「美国」），当前是哪一颗绿着，一眼看见，
- * 不用读句子。
+ * **不画自己的底**：底由外层那块滑动的绿块统一表示（跟课表页的
+ * `FlatSegment` 同一套写法）。两个独立背景在切换瞬间是「一格消失、
+ * 另一格出现」，读起来像刷新；一块滑过去则是同一个控件换了位置，
+ * 用户能直接看出「这两个是同一个东西的两档」。
  *
- * **和别的行一样摆成一行**：图标 + 标题 + 右边一个控件。
- * 这一页的每一行都是这个骨架，单独给空气质量多摆一段，整页的节奏就断了。
+ * **字色跟着走一段**：绿块要滑 220ms，字色若瞬间换，会出现
+ * 「绿块还在路上、字已经黑了」的一瞬不协调。
  */
-@Composable
-private fun SettingsAqiCard(
-    icon: ImageVector,
-    title: String,
-    standard: AqiStandard,
-    onStandardChange: (AqiStandard) -> Unit
-) {
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .glassSurface(shape = RoundedCornerShape(18.dp))
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SettingsIconTile(icon)
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    // 极端字号下标题可以截断：右边那颗槽是固定宽的，
-                    // 标题让位才是对的 —— 槽一挤，两格里的字就认不出了。
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            AqiStandardButtons(
-                standard = standard,
-                onStandardChange = onStandardChange
-            )
-        }
-    }
-}
 /** 每档的最小宽度。 */
 private val AqiSegmentMinWidth = 48.dp
 
@@ -775,7 +833,7 @@ private const val AqiSlideMillis = 220
  * 见 Color.kt 的全局约定），没选中那档是外框底色透出来 + 次级墨色。
  */
 @Composable
-private fun AqiStandardButtons(
+internal fun AqiStandardButtons(
     standard: AqiStandard,
     onStandardChange: (AqiStandard) -> Unit,
     modifier: Modifier = Modifier

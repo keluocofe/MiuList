@@ -159,7 +159,7 @@ open class ZjuSsoLogin(
 
         status >= 500 -> ZjuFailureKind.SERVER
 
-        body.contains("验证码") || body.contains("动态口令") -> ZjuFailureKind.CREDENTIAL
+        body.contains("验证码") || body.contains("动态口令") -> ZjuFailureKind.CAPTCHA
 
         // 其余（含 200 + 登录页原样吐回）都归到凭据：用户能自己解决的就是改凭据。
         else -> ZjuFailureKind.CREDENTIAL

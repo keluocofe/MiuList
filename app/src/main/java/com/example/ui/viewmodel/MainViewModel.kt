@@ -1,4 +1,4 @@
-﻿package com.example.ui.viewmodel
+package com.example.ui.viewmodel
 
 import android.content.ContentResolver
 import android.net.Uri
@@ -21,6 +21,9 @@ import com.example.data.local.CourseWithSlots
 import com.example.data.local.MakeupDayEntity
 import com.example.data.local.NoClassDayEntity
 import com.example.data.local.SemesterEntity
+import com.example.data.calendar.AppZone
+import com.example.data.local.RecurringRuleEntity
+import com.example.data.recurring.RecurringTaskPlanner
 import com.example.data.local.TaskEntity
 import com.example.data.model.CategoryRule
 import com.example.data.model.CustomTaskType
@@ -37,7 +40,9 @@ import com.example.data.source.zju.ZjuFailureKind
 import com.example.data.source.zju.ZjuImportService
 import com.example.data.source.zju.buildCoursesTodoDraft
 import com.example.data.source.weather.AqiStandard
+import com.example.data.source.weather.WeatherLocation
 import com.example.data.source.weather.WeatherService
+import com.example.data.repository.WeatherSourceKind
 import com.example.data.sync.SyncFailure
 import com.example.data.sync.SyncResult
 import com.example.data.transfer.CourseCategoryConflictException
@@ -46,10 +51,13 @@ import com.example.data.transfer.ImportStrategy
 import com.example.data.transfer.PreviewResult
 import com.example.data.update.AppUpdateAvailable
 import com.example.data.update.AppUpdateChecker
+import com.example.widget.WidgetRefresher
 import com.example.notification.NotificationNavigation
 import com.example.notification.NotificationSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -77,17 +85,24 @@ class MainViewModel(
     private val calendarUpdates = container.calendarUpdateService
     private val secureStorage = container.secureAccountStorage
     private val syncManager = container.syncManager
-    private val weatherService = container.weatherService
+    private val weatherService: WeatherService
+        get() = currentWeatherService
+    private var currentWeatherService: WeatherService = container.weatherService
+    private val weatherPref = container.weatherPreference
     private val wallpaperRepo = container.wallpaperRepository
     private val onboardingRepo = container.onboardingRepository
     private val quickGeneratePref = container.quickGeneratePreference
     private val taskCompleteConfirmPref = container.taskCompleteConfirmPreference
     private val aqiStandardPref = container.aqiStandardPreference
+    private val zjuPref = container.zjuPreference
     private val notificationSettingsRepo = container.notificationSettingsRepository
     private val notificationScheduler = container.notificationScheduler
     private val appUpdateChecker = container.appUpdateChecker
     private val zjuCoursesClient = container.zjuCoursesClient
     private val coursesTodoCache = container.coursesTodoCache
+
+    /** 写库之后主动刷新已挂载的桌面小组件；本机没挂组件时刷新器直接跳过。 */
+    private fun refreshWidgets() = WidgetRefresher.refreshAll(container.appContext)
 
     private data class RepoState(
         val coursesWithSlots: List<CourseWithSlots>,
@@ -233,6 +248,22 @@ private val ruleFlow = combine(
         // 天气块用哪套 AQI：同步读出来，第一帧就是用户选的那套，
         // 否则会先闪一下国标再跳成美国。
         _uiState.update { it.copy(aqiStandard = aqiStandardPref.standard) }
+
+        // 天气源与城市：同样同步读，第一帧就是用户上次选的。
+        _uiState.update {
+            it.copy(
+                weatherSourceKind = weatherPref.sourceKind,
+                weatherLocation = weatherPref.location
+            )
+        }
+
+        // 学在浙大偏好：同样 SharedPreferences 同步读，第一帧就是用户选过的值。
+        _uiState.update {
+            it.copy(
+                isQuickLoginPromptSuppressed = zjuPref.suppressLoginPrompt,
+                isCoursesTodoDashboardVisible = zjuPref.showDashboardCard
+            )
+        }
 
         // 本地提醒的偏好：同步读出来，设置弹层第一帧就是真实值。
         _uiState.update { it.copy(notificationSettings = notificationSettingsRepo.read()) }
@@ -454,10 +485,10 @@ private val ruleFlow = combine(
 
     fun clearUserMessage() = _uiState.update { it.copy(userMessage = null) }
 
-    // ------------------------------------------------------------ 通知点击跳转
+    // ------------------------------------------------------------ 外部打开跳转
 
     /**
-     * 通知点进来的入口。
+     * 「从外部落到某一页」的统一入口：通知点击、桌面小组件点击都走这里。
      *
      * ## 只清搜索词，不动筛选开关
      *
@@ -468,31 +499,59 @@ private val ruleFlow = combine(
      *
      * 搜索词仍然清掉：搜索框在顶栏里，留着它会让用户看到一个主动收窄过的列表，
      * 却不知道为什么会这样。
+     *
+     * ## 先把浮层全收掉
+     *
+     * 通知/小组件进来时 Activity 往往是 `SINGLE_TOP` 复用，界面不会重建，
+     * 此前打开的弹层会原地留着把目标页整个盖住 —— 用户点了小组件却只看到
+     * 一个「添加到桌面」的旧弹层。外部入口本质是「重新定位页面」，
+     * 任何会话型浮层都该让位。
      */
-    fun openFromNotification(destination: String, taskId: Long?) {
+    fun openDestination(destination: String, taskId: Long?) {
         _uiState.update { current ->
+            val cleared = current.copy(
+                taskEditor = null,
+                inspectingCourse = null,
+                confirmingTaskComplete = null,
+                isNewTaskTypeDialogOpen = false,
+                isAddCourseDialogOpen = false,
+                isCourseCategoryDialogOpen = false,
+                isQuickGenerateDialogOpen = false,
+                isCategoryRulesDialogOpen = false,
+                isTaskRulesDialogOpen = false,
+                isWeekPickerDialogOpen = false,
+                isTransferDialogOpen = false,
+                isAddTimetableDialogOpen = false,
+                isWidgetPinDialogOpen = false,
+                isTaskCategoryManageDialogOpen = false,
+                isWallpaperDialogOpen = false,
+                isNotificationSettingsDialogOpen = false,
+                isAcademicCalendarDialogOpen = false,
+                isCloudAccountDialogOpen = false,
+                isWeatherDialogOpen = false,
+                isQuickZjuLoginDialogOpen = false,
+                isZjuConfigDialogOpen = false,
+                isUsxDialogOpen = false
+            )
             when (destination) {
-                NotificationNavigation.DEST_CHECKLIST -> current.copy(
+                NotificationNavigation.DEST_CHECKLIST -> cleared.copy(
                     currentTab = NavigationTab.CHECKLIST,
                     searchQuery = "",
                     highlightedTaskId = taskId,
-                    taskHighlightRequest = current.taskHighlightRequest + 1,
-                    taskEditor = null,
-                    inspectingCourse = null,
-                    confirmingTaskComplete = null,
-                    isNotificationSettingsDialogOpen = false
+                    taskHighlightRequest = current.taskHighlightRequest + 1
                 )
 
-                NotificationNavigation.DEST_TODAY_COURSES -> current.copy(
+                NotificationNavigation.DEST_TODAY_COURSES -> cleared.copy(
                     currentTab = NavigationTab.DASHBOARD,
-                    dashboardFocusRequest = current.dashboardFocusRequest + 1,
-                    isNotificationSettingsDialogOpen = false
+                    dashboardFocusRequest = current.dashboardFocusRequest + 1
                 )
 
-                else -> current.copy(
-                    currentTab = NavigationTab.DASHBOARD,
-                    isNotificationSettingsDialogOpen = false
+                // 课程表小组件、以及任何没指明具体位置的入口，都停在总览页。
+                NotificationNavigation.DEST_DASHBOARD -> cleared.copy(
+                    currentTab = NavigationTab.DASHBOARD
                 )
+
+                else -> cleared.copy(currentTab = NavigationTab.DASHBOARD)
             }
         }
     }
@@ -571,8 +630,25 @@ private val ruleFlow = combine(
      * 这一层原来是「详情弹层（只读）→ 点编辑 → 编辑弹窗（表单）」，
      * 为了改一个字要点三次、还要在两个弹层之间来回。现在弹层本身就是编辑面。
      */
-    fun inspectTask(task: TaskEntity) = _uiState.update {
-        it.copy(taskEditor = TaskEditorTarget(task = task, preselectedCourseId = task.courseId))
+    fun inspectTask(task: TaskEntity) {
+        _uiState.update {
+            it.copy(taskEditor = TaskEditorTarget(task = task, preselectedCourseId = task.courseId))
+        }
+        // 循环待办：把规则一起读进弹层，否则左下角会显示成「没设过循环」。
+        // 异步读，读完要核对弹层还停在这条待办上 —— 期间用户可能已经关掉或换了别的。
+        if (task.recurringRuleId != 0L) {
+            viewModelScope.launch {
+                val rule = container.recurringRuleRepository.once(task.recurringRuleId)
+                _uiState.update { state ->
+                    val target = state.taskEditor
+                    if (target?.task?.id == task.id) {
+                        state.copy(taskEditor = target.copy(recurringRule = rule))
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
     }
 
     fun closeTaskEditor() = _uiState.update { it.copy(taskEditor = null) }
@@ -613,6 +689,7 @@ private val ruleFlow = combine(
         }
         viewModelScope.launch {
             taskRepo.toggleTaskComplete(task.id, task.isCompleted)
+            refreshWidgets()
         }
     }
 
@@ -659,6 +736,7 @@ private val ruleFlow = combine(
      */
     fun toggleTaskStar(task: TaskEntity) = viewModelScope.launch {
         taskRepo.setTaskStar(task.id, !TaskStar.isMarked(task.priority))
+        refreshWidgets()
     }
 
     // ------------------------------------------------------------ 待办类型
@@ -716,14 +794,19 @@ private val ruleFlow = combine(
         }
     }
 
-    fun saveTask(task: TaskEntity) = viewModelScope.launch {
-        if (task.id == 0L) {
-            taskRepo.insertTask(task)
+    fun saveTask(task: TaskEntity, rule: RecurringRuleEntity? = null) = viewModelScope.launch {
+        // 先把规则落库、拿回它挂在待办上的 id，再存待办本身 —— 反过来先存待办的话，
+        // 待办会带着 recurringRuleId = 0 落库，用户再打开它时左下角显示「循环」而
+        // 不是已有的设置，等于每次都要重设一遍。
+        val attached = attachRecurrence(task, rule)
+        if (attached.id == 0L) {
+            taskRepo.insertTask(attached)
             _uiState.update { it.copy(userMessage = "待办已添加") }
         } else {
-            taskRepo.updateTask(task)
+            taskRepo.updateTask(attached)
             _uiState.update { it.copy(userMessage = "待办已更新") }
         }
+        refreshWidgets()
         // 从学在浙大搬过来的待办：存好之后记一笔「这条已经加过了」。
         _uiState.value.taskEditor?.sourceCoursesTodoId?.let { zjuId ->
             _uiState.update { it.copy(coursesTodoAddedIds = it.coursesTodoAddedIds + zjuId) }
@@ -731,8 +814,57 @@ private val ruleFlow = combine(
         closeTaskEditor()
     }
 
+    /**
+     * 把编辑弹层交出来的规则落到库里，并返回带好 [TaskEntity.recurringRuleId] 的待办。
+     *
+     * 三种情况：
+     * - 有规则 → 存规则（id = 0 时是新建），待办指向它；
+     * - 原来有规则、这次被清空 → 删规则、断开链接。**已经生成出来的实例不删** ——
+     *   它是用户清单里一条真实的待办，删规则不该顺手把历史抹掉；
+     * - 本来就没有 → 原样返回。
+     */
+    private suspend fun attachRecurrence(
+        task: TaskEntity,
+        rule: RecurringRuleEntity?
+    ): TaskEntity = when {
+        rule != null -> {
+            // 刚建的这条待办**可能**就是今天的实例：是的话标记一下，免得出前台时
+            // 生成器再补一条一模一样的；不是的话（编辑弹层的默认截止在几天后）不能标记，
+            // 否则今天那条真实例会被永久跳过。
+            val today = AppZone.epochDayOf(System.currentTimeMillis())
+            val marksToday = RecurringTaskPlanner.countsAsTodaysInstance(task.dueDateTimestamp, today)
+            val ruleId = container.recurringRuleRepository.save(
+                rule.copy(
+                    lastGeneratedEpochDay = if (marksToday) today else rule.lastGeneratedEpochDay
+                )
+            )
+            task.copy(recurringRuleId = ruleId)
+        }
+        task.recurringRuleId != 0L -> {
+            container.recurringRuleRepository.delete(task.recurringRuleId)
+            task.copy(recurringRuleId = 0L)
+        }
+        else -> task
+    }
+
+    /**
+     * 补齐今天的循环实例。挂在「回到前台」上，靠规则里的日期标记去重，
+     * 所以重复调用是安全的（见 [com.example.data.recurring.RecurringTaskGenerator]）。
+     */
+    fun syncRecurringTasks() = viewModelScope.launch {
+        val created = runCatching { container.recurringTaskGenerator.generateForToday() }
+            .onFailure { android.util.Log.w("MiuRecurring", "生成循环待办失败", it) }
+            .getOrDefault(0)
+        // 这一行是排障入口：循环任务不出现在清单里时，先看它有没有跑、是不是 0 条 ——
+        // 「生成器没跑」和「跑了但规则不命中」是两回事，没有这行日志分不清。
+        android.util.Log.d("MiuRecurring", "每日循环补齐：新建 $created 条")
+        // 新生成的待办要立刻出现在桌面组件上，否则要等到下一次刷新才看得见。
+        if (created > 0) refreshWidgets()
+    }
+
     fun deleteTask(task: TaskEntity) = viewModelScope.launch {
         taskRepo.deleteTask(task)
+        refreshWidgets()
         _uiState.update { it.copy(userMessage = "待办已删除", taskEditor = null) }
     }
 
@@ -822,6 +954,7 @@ private val ruleFlow = combine(
 
     fun saveCourseWithSlots(course: CourseEntity, slots: List<SlotWithWeeks>) = viewModelScope.launch {
         courseRepo.saveCourseWithSlots(course, slots)
+        refreshWidgets()
         _uiState.update {
             it.copy(userMessage = "课程「${course.name}」已保存（包含 ${slots.size} 个上课时段）")
         }
@@ -850,6 +983,7 @@ private val ruleFlow = combine(
      */
     fun deleteCourse(courseId: Long, courseName: String) = viewModelScope.launch {
         val unlinked = courseRepo.deleteCourse(courseId)
+        refreshWidgets()
         _uiState.update {
             it.copy(
                 userMessage = buildString {
@@ -1066,6 +1200,7 @@ private val ruleFlow = combine(
     private suspend fun commitCandidates(candidates: List<TaskEntity>): Int {
         if (candidates.isEmpty()) return 0
         taskRepo.insertTasks(candidates)
+        refreshWidgets()
         return candidates.size
     }
 
@@ -1204,31 +1339,125 @@ private val ruleFlow = combine(
         it.copy(isTransferDialogOpen = false, importPreview = null, importReport = null, importError = null)
     }
 
-    fun setImportStrategy(strategy: ImportStrategy) = _uiState.update {
-        it.copy(importStrategy = strategy, importPreview = null, importError = null)
+    /**
+     * 「添加课程表」：从课表 PDF / 截图认出课表。
+     *
+     * 和「数据导入 / 导出」是两件事，所以各占一个独立入口与状态位：
+     * 那边搬的是整机备份（连待办、分类、规则一起），这边只认一学期课表。
+     * 预览 / 报告仍复用 importPreview / importReport —— 两者不会同时打开。
+     */
+    fun openAddTimetableDialog() = _uiState.update {
+        it.copy(
+            isAddTimetableDialogOpen = true,
+            importPreview = null,
+            importReport = null,
+            importError = null,
+            importIssues = emptyList(),
+            timetableRecognitionNote = null,
+            // 课表导入的常理是「并进来」，不是「清空重来」：
+            // 用户点的是「添加课程表」，而替换会让原有课程消失。
+            importStrategy = ImportStrategy.MERGE
+        )
     }
-    fun dismissImportReport() = _uiState.update { it.copy(importReport = null, importPreview = null) }
 
-    /** 只解析不落库：产出预览并存下，等用户确认。 */
-    fun previewImportAndHold(text: String) = viewModelScope.launch {
-        val strategy = _uiState.value.importStrategy
-        _uiState.update { it.copy(isImporting = true, importError = null, importPreview = null) }
-        when (val r = withContext(Dispatchers.IO) { container.importService.preview(text, strategy) }) {
-            is PreviewResult.Failed -> {
-                pendingPreview = null
-                _uiState.update { it.copy(isImporting = false, importError = r.message) }
+    fun closeAddTimetableDialog() {
+        pendingImportJson = null
+        _uiState.update {
+            it.copy(
+                isAddTimetableDialogOpen = false,
+                importPreview = null,
+                importReport = null,
+                importError = null,
+                timetableRecognitionNote = null
+            )
+        }
+    }
+
+    /** 打开「添加到桌面」弹层（应用内一键钉小组件）。 */
+    fun openWidgetPinDialog() = _uiState.update { it.copy(isWidgetPinDialogOpen = true) }
+
+    fun closeWidgetPinDialog() = _uiState.update { it.copy(isWidgetPinDialogOpen = false) }
+
+    /**
+     * 切换「合并 / 替换」。
+     *
+     * **不能顺手把预览清掉**：识别一次要解码整张图再过一遍 OCR（实测十几秒），
+     * 用户只是想看看换成替换会是什么结果，清空等于罚他重选一次文件、再等一遍。
+     * 这里按新策略把同一份 JSON 重新算一遍预览 —— 数字（新增 / 更新 / 不变）本来就
+     * 随策略变，重算才能对上。
+     */
+    fun setImportStrategy(strategy: ImportStrategy) {
+        val state = _uiState.value
+        if (state.importStrategy == strategy) return
+        _uiState.update { it.copy(importStrategy = strategy, importError = null) }
+        val json = pendingImportJson ?: return
+        if (state.importPreview != null) previewImportAndHold(json, keepPreview = true)
+    }
+    fun dismissImportReport() {
+        // 关弹层等于放弃这批结果：还在跑的识别不该再往状态里写东西。
+        previewJob?.cancel()
+        _uiState.update { it.copy(importReport = null, importPreview = null) }
+    }
+
+    /**
+     * 只解析不落库：产出预览并存下，等用户确认。
+     *
+     * ## 必须取消上一次
+     *
+     * 识别一次要十几秒，用户完全可能在这期间连点「合并 / 替换」。原先每次都新起
+     * 一个协程、互不知情，几个识别并发跑完之后，**最后完成的那次**才写状态 ——
+     * 而它对应的未必是最后选中的策略。结果是：界面显示的是 B 策略的数字，
+     * `pendingPreview` 里存的却是 A 策略的结果，用户点确认就按 A 落库。
+     *
+     * @param keepPreview 换策略重算时置 true —— 旧预览先留在屏幕上，
+     *        否则列表会消失再长出来，看着像识别失败重来了一遍。
+     */
+    fun previewImportAndHold(text: String, keepPreview: Boolean = false) {
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            // 留一份原文：用户切「合并 / 替换」时按新策略重算，不必重新读文件、重新 OCR。
+            pendingImportJson = text
+            val strategy = _uiState.value.importStrategy
+            _uiState.update {
+                it.copy(
+                    isImporting = true,
+                    importError = null,
+                    importPreview = if (keepPreview) it.importPreview else null
+                )
             }
+            val r = withContext(Dispatchers.IO) { container.importService.preview(text, strategy) }
+            // 识别本身是阻塞计算，cancel() 打断不了它，所以回来之后要自己确认：
+            // 这次任务还是不是「最新那次」。不是就把结果丢掉，绝不写进状态。
+            ensureActive()
+            when (r) {
+                is PreviewResult.Failed -> {
+                    pendingPreview = null
+                    _uiState.update { it.copy(isImporting = false, importError = r.message) }
+                }
 
-            is PreviewResult.Ready -> {
-                pendingPreview = r
-                _uiState.update {
-                    it.copy(isImporting = false, importPreview = r.preview, importIssues = r.validated.issues)
+                is PreviewResult.Ready -> {
+                    pendingPreview = r
+                    _uiState.update {
+                        it.copy(isImporting = false, importPreview = r.preview, importIssues = r.validated.issues)
+                    }
                 }
             }
         }
     }
 
+    /** 正在跑的预览任务。换策略 / 换文件时先取消它，避免旧结果覆盖新选择。 */
+    private var previewJob: Job? = null
+
     private var pendingPreview: PreviewResult.Ready? = null
+
+    /**
+     * 上一次交给 [previewImportAndHold] 的原文 JSON。
+     *
+     * 只用于「合并 / 替换」之间重算预览，不参与落库 —— 落库用的始终是
+     * [pendingPreview] 里那份已经校验过的结果。关弹层时清掉，
+     * 免得下次打开拿着过期的内容重算出一个对不上的预览。
+     */
+    private var pendingImportJson: String? = null
 
     /**
      * 「从浙大取课表」这条路上顺手抓到的考试，要带进导入完成的那句话里。
@@ -1252,6 +1481,70 @@ private val ruleFlow = combine(
             return@launch
         }
         previewImportAndHold(text)
+    }
+
+    /**
+     * 从本地课表文件（PDF / 图片）导入：OCR 解析出 v2 JSON 后，交回既有 [previewImportAndHold]
+     * 预览管线。识别失败不写库，错误进导入弹层的错误条。
+     */
+    fun importFromDocumentUri(uri: Uri, contentResolver: ContentResolver) = viewModelScope.launch {
+        _uiState.update {
+            it.copy(
+                isImporting = true,
+                importError = null,
+                importPreview = null,
+                importReport = null,
+                timetableRecognitionNote = null
+            )
+        }
+        val result = runCatching {
+            withContext(Dispatchers.IO) {
+                container.localDocumentImporter.import(uri, contentResolver)
+            }
+        }
+        result.onSuccess { doc ->
+            // 把「识别到几页 / 几段字 / 几门课」摆在弹层里：
+            // 认出来的课不对时，这一行是用户判断「它到底读到了什么」的唯一线索。
+            _uiState.update { it.copy(timetableRecognitionNote = doc.summary.describe()) }
+            previewImportAndHold(doc.json)
+        }.onFailure { e ->
+            _uiState.update {
+                it.copy(isImporting = false, importError = e.message ?: "读取图片失败")
+            }
+        }
+    }
+
+    /**
+     * 从本地校历文件（PDF / 图片）识别学期日期与周数。
+     *
+     * 识别结果只作为草稿填进校历弹层表单（[calendarOcrDraft]），用户核对后点保存才写库；
+     * 识别不出的字段留空让用户手补，解析层不猜日期。
+     */
+    fun importCalendarFromUri(uri: Uri, contentResolver: ContentResolver) = viewModelScope.launch {
+        _uiState.update { it.copy(isCalendarImporting = true, calendarImportError = null) }
+        val result = runCatching {
+            withContext(Dispatchers.IO) {
+                val blocks = container.localDocumentImporter.recognizePlainText(uri, contentResolver)
+                com.example.data.source.local.CalendarOcrParser.parse(blocks)
+            }
+        }
+        result.onSuccess { draft ->
+            _uiState.update {
+                it.copy(isCalendarImporting = false, calendarOcrDraft = draft)
+            }
+        }.onFailure { e ->
+            _uiState.update {
+                it.copy(
+                    isCalendarImporting = false,
+                    calendarImportError = e.message ?: "识别校历失败"
+                )
+            }
+        }
+    }
+
+    /** 清掉校历 OCR 草稿（换文件、关闭弹层时）。 */
+    fun clearCalendarOcrDraft() {
+        _uiState.update { it.copy(calendarOcrDraft = null, calendarImportError = null) }
     }
 
     /** 预览确认后才落库。全程单事务，任一步失败整体回滚。 */
@@ -1283,6 +1576,7 @@ private val ruleFlow = combine(
         pendingPreview = null
         val examSuffix = pendingExamSuffix
         pendingExamSuffix = null
+        refreshWidgets()
         _uiState.update {
             it.copy(
                 isImporting = false,
@@ -1782,6 +2076,7 @@ private val ruleFlow = combine(
             replaceMakeup = true
         )
         courseRepo.clampSlotWeeksTo(pending.totalWeeks)
+        refreshWidgets()
 
         _uiState.update {
             it.copy(
@@ -1819,8 +2114,95 @@ private val ruleFlow = combine(
             replaceMakeup = true
         )
         semester?.let { courseRepo.clampSlotWeeksTo(it.totalWeeks) }
+        refreshWidgets()
         closeAcademicCalendarDialog()
         _uiState.update { it.copy(userMessage = "学期校历已保存") }
+    }
+
+    // ------------------------------------------------------------ 学在绍大（校内校历网页导入）
+
+    fun openUsxDialog() {
+        _uiState.update {
+            it.copy(isUsxDialogOpen = true, usxError = null)
+        }
+    }
+
+    fun closeUsxDialog() {
+        _uiState.update {
+            it.copy(isUsxDialogOpen = false, usxError = null)
+        }
+    }
+
+    /**
+     * 改「学在绍大」里的链接输入框。
+     *
+     * 改了链接就把上次解析结果一起丢掉：那些学期卡片属于**上一个网址**，
+     * 留在屏幕上会和「这次还没读」混在一起 —— 用户会以为卡片是新链接读出来的，
+     * 直接点导入就把别的学校的学期写进去了。
+     */
+    fun setUsxUrl(url: String) {
+        _uiState.update { it.copy(usxUrl = url, usxError = null, usxCalendar = null) }
+    }
+
+    /**
+     * 读取用户填的校历网页并解析。成功把结果放进 [MainUiState.usxCalendar] 展示，
+     * 失败原因放进 [MainUiState.usxError] —— 都不抛异常，弹层里显示得出来。
+     */
+    fun fetchUsxCalendar() = viewModelScope.launch {
+        val url = _uiState.value.usxUrl
+        // 一开始读就把旧结果清掉：读取要几秒，这几秒里屏幕上还挂着上一份结果的话，
+        // 用户会当成这次读出来的。读失败后也不该留着旧卡片。
+        _uiState.update { it.copy(isUsxLoading = true, usxError = null, usxCalendar = null) }
+        when (val result = withContext(Dispatchers.IO) { container.usxCalendarSource.load(url) }) {
+            is com.example.data.source.usx.UsxCalendarSource.Result.Success ->
+                _uiState.update { it.copy(isUsxLoading = false, usxCalendar = result.calendar, usxError = null) }
+            is com.example.data.source.usx.UsxCalendarSource.Result.Failure ->
+                _uiState.update { it.copy(isUsxLoading = false, usxError = result.reason) }
+        }
+    }
+
+    /**
+     * 把解析出的某个学期导入本机：学期起止与周数落库，作息表按学校的 11 节替换。
+     * 用户已有的停课 / 补课日不动（replace = false）——网页里没有这些，不能清掉。
+     */
+    fun importUsxTerm(term: com.example.data.source.usx.UsxTerm) = viewModelScope.launch {
+        val periods = _uiState.value.usxCalendar?.periods.orEmpty().map {
+            com.example.data.local.TimetablePeriodEntity(
+                period = it.period,
+                startMinute = it.startMinute,
+                endMinute = it.endMinute,
+                section = it.section
+            )
+        }
+        val semester = com.example.data.local.SemesterEntity(
+            name = term.name,
+            yearSpan = term.yearSpan,
+            term = term.term,
+            startEpochDay = term.startEpochDay,
+            firstMondayEpochDay = term.firstMondayEpochDay,
+            endEpochDay = term.endEpochDay,
+            totalWeeks = term.totalWeeks,
+            periodsPerDay = periods.size.coerceAtLeast(1)
+        )
+        withContext(Dispatchers.IO) {
+            calendarRepo.saveCalendar(
+                semester = semester,
+                periods = periods,
+                noClass = emptyList(),
+                makeup = emptyList(),
+                replacePeriods = periods.isNotEmpty(),
+                replaceNoClass = false,
+                replaceMakeup = false
+            )
+        }
+        courseRepo.clampSlotWeeksTo(term.totalWeeks)
+        refreshWidgets()
+        _uiState.update {
+            it.copy(
+                isUsxDialogOpen = false,
+                userMessage = "已导入「${term.name}」· ${term.totalWeeks} 周，作息 ${periods.size} 节"
+            )
+        }
     }
 
     // ------------------------------------------------------------ 自定义壁纸
@@ -1905,6 +2287,65 @@ private val ruleFlow = combine(
     fun setAqiStandard(standard: AqiStandard) {
         aqiStandardPref.standard = standard
         _uiState.update { it.copy(aqiStandard = standard) }
+    }
+
+    /** 打开「天气」设置弹层（AQI 口径 / 天气源 / 所在城市）。 */
+    fun openWeatherDialog() {
+        _uiState.update { it.copy(isWeatherDialogOpen = true) }
+    }
+
+    fun setWeatherDialogOpen(isOpen: Boolean) {
+        _uiState.update { it.copy(isWeatherDialogOpen = isOpen) }
+    }
+
+    /** 切换天气源。切换后按新源重建服务并重新拉一次。 */
+    fun setWeatherSourceKind(kind: WeatherSourceKind) {
+        weatherPref.sourceKind = kind
+        _uiState.update { it.copy(weatherSourceKind = kind) }
+        rebuildWeatherAndReload()
+    }
+
+    /** 切换所在城市（名字 + 坐标成对写入偏好）。 */
+    fun setWeatherCity(location: WeatherLocation) {
+        weatherPref.location = location
+        _uiState.update { it.copy(weatherLocation = location) }
+        rebuildWeatherAndReload()
+    }
+
+    /** 偏好变了：按当前源与城市重建服务，然后重新拉一次天气。 */
+    private fun rebuildWeatherAndReload() {
+        // 旧缓存属于旧源 / 旧城市：先清掉，免得命中后只改地名、温度还是旧那一份。
+        container.clearWeatherCache()
+        currentWeatherService = container.buildWeatherService(
+            weatherPref.sourceKind,
+            weatherPref.location
+        )
+        viewModelScope.launch { loadWeather() }
+    }
+
+    /** 打开「学在浙大」配置弹层（抽屉那一行合并入口）。 */
+    fun openZjuConfigDialog() {
+        _uiState.update { it.copy(isZjuConfigDialogOpen = true) }
+    }
+
+    fun setZjuConfigDialogOpen(isOpen: Boolean) {
+        _uiState.update { it.copy(isZjuConfigDialogOpen = isOpen) }
+    }
+
+    /**
+     * 未绑定凭据时，是否不再主动弹出快速登录提示。
+     *
+     * 关掉之后，刷新失败只会给一句 Snackbar 提示，不再把登录弹窗顶上来。
+     */
+    fun setZjuSuppressLoginPrompt(suppressed: Boolean) {
+        zjuPref.suppressLoginPrompt = suppressed
+        _uiState.update { it.copy(isQuickLoginPromptSuppressed = suppressed) }
+    }
+
+    /** 总览主卡背面的学在浙大待办卡片是否显示。 */
+    fun setShowDashboardCourseTodo(visible: Boolean) {
+        zjuPref.showDashboardCard = visible
+        _uiState.update { it.copy(isCoursesTodoDashboardVisible = visible) }
     }
 
     /**
@@ -2174,7 +2615,8 @@ private val ruleFlow = combine(
                 _uiState.update {
                     it.copy(
                         userMessage = "未保存浙大统一身份认证凭据，请先绑定",
-                        isQuickZjuLoginDialogOpen = true
+                        // 用户在学在浙大配置里关掉了登录提示：只给文字，不再顶出弹窗。
+                        isQuickZjuLoginDialogOpen = !it.isQuickLoginPromptSuppressed
                     )
                 }
             }

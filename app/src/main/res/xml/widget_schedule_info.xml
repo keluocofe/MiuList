@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  课程表小组件元数据：默认 2 宽 3 高，可上下/左右拉伸。
+
+  之前是 resizeMode="none"，因为列表是静态布局，拉高也只是多一块空白。
+  改成可滚动之后，拉高就能一次多看几节，这才有意义；布局用 RelativeLayout
+  表达方位关系，任何尺寸下都不会塌。
+-->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp"
+    android:minHeight="180dp"
+    android:minResizeWidth="110dp"
+    android:minResizeHeight="110dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="3"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/widget_schedule"
+    android:resizeMode="horizontal|vertical"
+    android:widgetCategory="home_screen"
+    android:previewImage="@drawable/widget_preview_schedule"
+    android:description="@string/widget_schedule_description"
+    android:label="@string/widget_schedule_label" />

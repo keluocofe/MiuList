@@ -19,21 +19,45 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!--
+        「添加到桌面」用的普通安装期权限，用户看不到任何弹窗。
+
+        AOSP 的 `requestPinAppWidget` 本身不查权限，但**小米桌面会查**：
+        它在把小组件钉上去之前跑 `Utilities.hasAddShortcutPermission()`
+        → `AppOpsManagerUtils.noteOpNoThrow(OP_INSTALL_SHORTCUT)`，
+        结果不是 MODE_ALLOWED 就直接 `return`（logcat 里只有一行
+        `add widget failed, <包名> has no permission`，界面上毫无反应）。
+        申明这条权限之后，该 AppOp 对这个包默认放行，钉小组件才真的落得下去。
+    -->
+    <uses-permission android:name="android.permission.INSTALL_SHORTCUT" />
+
     <application
         android:name=".MiuListApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher_v"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/ic_launcher_v_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyApplication"
         android:usesCleartextTraffic="false">
+        <!--
+            应用图标：极简 V（design/launcher/icon-v.png，经
+            tools/generate_launcher_icons.py 生成），上游插画图标已删除。
+
+            「双 activity-alias 应用内切换图标」：两个别名都指向本 Activity，
+            由 PackageManager.setComponentEnabledSetting 决定哪个入口有效。
+            MAIN/LAUNCHER 只挂在 alias 上 —— MainActivity 自己再留一份
+            intent-filter，桌面会多出一个默认图标。默认启用「极简 V」；
+            个别 ROM 可能拦截应用改自身组件状态，切换会如实报错，
+            并在下次进程启动时由 AppIconSwitcher.reconcile 校正。
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:enableOnBackInvokedCallback="true"
             android:label="@string/app_name"
             android:launchMode="singleTop"
             android:theme="@style/Theme.MyApplication"
@@ -52,12 +76,128 @@
                 直接把键盘高度作为 ime inset 发下来），顶栏原地不动。
                 弹层那侧由 [GlassBottomSheetHost] 负责避让键盘（safeDrawing 含 ime）。
             -->
+        </activity>
+
+        <activity-alias
+            android:name=".LauncherIconV"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_v"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_v_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".LauncherIconUmbrella"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_umbrella"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_umbrella_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 课程表桌面小组件：2 宽 3 高，后台读库渲染，不对外导出。 -->
+        <!-- AppWidgetProvider 必须导出：桌面（另一个进程/应用）要绑定并发送 APPWIDGET_UPDATE。 -->
+        <receiver
+            android:name=".widget.ScheduleWidgetProvider"
+            android:label="@string/widget_schedule_label"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_schedule_info" />
+        </receiver>
+
+        <!-- 待办桌面小组件：尺寸可拉伸，不对外导出。 -->
+        <receiver
+            android:name=".widget.TodoWidgetProvider"
+            android:label="@string/widget_todo_label"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_todo_info" />
+        </receiver>
+
+        <!--
+            桌面小组件的列表数据源（RemoteViewsService）。
+            桌面通过这两个服务按需取行，小组件的列表才能上下滑动 ——
+            RemoteViews 里能响应手势的只有 ListView 这类集合控件，
+            而集合控件的数据必须由 RemoteViewsService 提供。
+
+            android:permission 是必须的：只允许持有 BIND_REMOTEVIEWS 的
+            系统/桌面绑定。不加的话，任何应用都能绑上来读本机的课表与待办。
+            不导出：绑定由系统服务端发起，不需要对外可见。
+        -->
+        <service
+            android:name=".widget.ScheduleWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
+
+        <service
+            android:name=".widget.TodoWidgetService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
+
+        <!--
+            小组件的「醒后补齐」作业（JobScheduler）。
+
+            它和下面的闹钟是两条互不替代的通道：闹钟负责「下课那一刻准时挪高亮」，
+            作业负责「深度睡眠期间闹钟被 ROM 清掉之后，醒过来把卡片拉回今天」。
+            setPersisted(true) 让它跨重启存活，所以必须带 BIND_JOB_SERVICE 权限声明，
+            否则系统会拒绑（日志里只有一行 job service 绑定失败）。
+        -->
+        <service
+            android:name=".widget.WidgetRefreshJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <!--
+            桌面小组件的时间驱动刷新：系统时间/时区变化、开机、App 升级时重绘，
+            并排下一次课程切换闹钟，让「进行中」高亮在下课时准时挪到下一节。
+        -->
+        <receiver
+            android:name=".widget.WidgetRefreshReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.widget.action.REFRESH" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+            「添加到桌面」的回执：桌面把小组件钉上去之后，会发我们交给它的那个
+            PendingIntent —— 广播用的是**我们自己的身份**（PendingIntent 由本应用创建），
+            所以这个 receiver 继续 exported=false 也收得到。
+            它只弹一句 toast，不碰任何数据。
+        -->
+        <receiver
+            android:name=".widget.WidgetPinResultReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.widget.action.WIDGET_PINNED" />
+            </intent-filter>
+        </receiver>
 
         <!--
             本地提醒唯一的接收器。**不导出**：闹钟是显式 PendingIntent（指名到它），

@@ -588,7 +588,7 @@ private fun leadLabel(minutes: Int): String = when {
     else -> "$minutes 分钟"
 }
 
-private fun canPostNotifications(context: Context): Boolean {
+internal fun canPostNotifications(context: Context): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         ContextCompat.checkSelfPermission(
             context,
@@ -600,12 +600,12 @@ private fun canPostNotifications(context: Context): Boolean {
     return NotificationManagerCompat.from(context).areNotificationsEnabled()
 }
 
-private fun canScheduleExactAlarms(context: Context): Boolean {
+internal fun canScheduleExactAlarms(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
     return context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() ?: false
 }
 
-private fun openAppNotificationSettings(context: Context) {
+internal fun openAppNotificationSettings(context: Context) {
     val appIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
         putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
     }
@@ -620,7 +620,7 @@ private fun openAppNotificationSettings(context: Context) {
     }
 }
 
-private fun openExactAlarmSettings(context: Context) {
+internal fun openExactAlarmSettings(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
     runCatching {
         context.startActivity(

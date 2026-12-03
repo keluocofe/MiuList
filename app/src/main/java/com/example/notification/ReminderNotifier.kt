@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -318,17 +319,30 @@ class ReminderNotifier(private val context: Context) {
     /**
      * 发送通知。**调用前必须过 [canPost]**：那里已经检查 POST_NOTIFICATIONS
      * 与系统通知总开关；lint 看不到这层间接关系，所以这里显式抑制。
+     *
+     * 失败必须留日志：这条链路（闹钟 → Receiver → 这里）只要有一环静默失败，
+     * 用户看到的就是「提醒一条都没来」，而 logcat 里什么都没有。渠道缺失、
+     * 通知被 ROM 拦截、id 冲突都会在这里抛出来，静默吞掉等于放弃定位。
      */
     @SuppressLint("MissingPermission")
     private fun notify(tag: String, id: Int, notification: Notification): Boolean {
-        if (!canPost()) return false
-        return runCatching {
+        if (!canPost()) {
+            Log.i(TAG, "skip notification tag=$tag：系统通知不可用（权限未授予或总开关关闭）")
+            return false
+        }
+        return try {
             NotificationManagerCompat.from(context).notify(tag, id, notification)
+            Log.i(TAG, "notification posted tag=$tag id=$id")
             true
-        }.getOrDefault(false)
+        } catch (error: Exception) {
+            Log.w(TAG, "notification failed tag=$tag id=$id", error)
+            false
+        }
     }
 
     companion object {
+        private const val TAG = "MiuListReminder"
+
         private const val TAG_DAILY = "miulist_daily"
         private const val TAG_CLASS = "miulist_class"
         private const val TAG_TODO = "miulist_todo"
