@@ -1,5 +1,6 @@
 package com.example.data.sync.web
 
+import com.example.data.codec.ScheduleMoshi
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.CoroutineScope
@@ -77,7 +78,10 @@ class WebSyncApi(
     private val onPairingReady: (PairingStore.PendingRequest) -> Unit = {},
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
 ) {
-    private val moshi: Moshi = Moshi.Builder().build()
+    // 必须与 JsonScheduleCodec 用同一份 Moshi：WebSnapshotDto 里嵌着 CalendarDto，
+    // 而它的 TweakDto.tweakType 是枚举 TweakKind。裸 `Moshi.Builder().build()`
+    // 在 R8 包里构造适配器时会因反射找不到枚举字段直接崩（见 ScheduleMoshi）。
+    private val moshi: Moshi = webSyncMoshi()
     private val snapshotAdapter = moshi.adapter(WebSnapshotDto::class.java)
     private val patchAdapter = moshi.adapter(WebTaskPatchDto::class.java)
     private val applyAdapter = moshi.adapter(WebApplyRequest::class.java)
@@ -485,3 +489,14 @@ class WebSyncApi(
         }
     }
 }
+
+/**
+ * 网页同步 JSON 编解码用的 Moshi。
+ *
+ * **必须返回 [ScheduleMoshi.instance]**：`WebSnapshotDto` 里嵌着 `CalendarDto`，
+ * 它的 `TweakDto.tweakType` 是枚举 `TweakKind`。用裸 `Moshi.Builder().build()`
+ * 的话在 R8 瘦身包里构造适配器时会因枚举字段被改名/裁剪抛
+ * `NoSuchFieldException: CLEAR`，表现为「一点网页同步开关 App 就闪退」。
+ * 抽成函数是为了单测能直接断言它用的就是 [ScheduleMoshi.instance]。
+ */
+internal fun webSyncMoshi(): Moshi = ScheduleMoshi.instance

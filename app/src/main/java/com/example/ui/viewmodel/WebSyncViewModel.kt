@@ -10,7 +10,9 @@ import com.example.data.sync.web.WebSyncService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 「网页同步」那一屏的状态。
@@ -94,24 +96,35 @@ class WebSyncViewModel(
         }
     }
 
-    /** 开 / 关局域网服务。 */
+    /**
+     * 开 / 关局域网服务。
+     *
+     * **不在主线程建 Socket**：`WebSyncService.start()` 会 bind ServerSocket 和 UDP
+     * 发现口，这些都是网络操作 —— 放在主线程上在严格模式下直接抛
+     * NetworkOnMainThreadException，表现就是「一点开关网页同步就闪退」。
+     * 所以整段扔到 IO，回来再把结果写回状态。
+     */
     fun setServiceEnabled(enabled: Boolean) {
-        val ok = if (enabled) {
-            service.start()
-        } else {
-            service.stop()
-            true
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    if (enabled) service.start() else { service.stop(); true }
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            val pending = pendingState()
+            val addresses = if (enabled && ok) withContext(Dispatchers.IO) { service.lanAddresses() } else emptyList()
+            _uiState.value = _uiState.value.copy(
+                running = service.isRunning,
+                port = service.port,
+                addresses = addresses,
+                pairedDevices = service.pairedDevices(),
+                pendingPairings = pending,
+                message = if (enabled && !ok) "启动失败：端口可能被占用或被系统拦截" else null,
+            )
+            refreshLocalLatestEdit()
         }
-        val pending = pendingState()
-        _uiState.value = _uiState.value.copy(
-            running = service.isRunning,
-            port = service.port,
-            addresses = if (enabled && ok) service.lanAddresses() else emptyList(),
-            pairedDevices = service.pairedDevices(),
-            pendingPairings = pending,
-            message = if (enabled && !ok) "启动失败：端口可能被占用" else null,
-        )
-        refreshLocalLatestEdit()
     }
 
     /**

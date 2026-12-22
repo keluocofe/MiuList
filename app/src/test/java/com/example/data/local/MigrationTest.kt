@@ -121,7 +121,7 @@ class MigrationTest {
             .addMigrations(
                 MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8,
                 MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
-                MIGRATION_12_13
+                MIGRATION_12_13, MIGRATION_13_14
             )
             .build()
 
@@ -857,7 +857,7 @@ class MigrationTest {
         val db = openWithMigrations()
         try {
             // 迁移只给空位，真实身份在启动时惰性补齐（TaskRepository.ensureSyncUids）
-            val repo = TaskRepository(db.taskDao())
+            val repo = TaskRepository(db, db.taskDao(), db.taskTombstoneDao())
             val before = db.taskDao().getAllTasksOnce()
             assertTrue(before.all { it.syncUid == "" })
 

@@ -403,6 +403,15 @@ data class MainUiState(
     val isNotificationSettingsDialogOpen: Boolean = false,
 
     /**
+     * 设置页的「WebDAV 同步」弹层。
+     *
+     * 不并进 [com.example.ui.viewmodel.WebDavViewModel] 的原因和别的弹层一样：
+     * 开关状态在**这一层**统一管，弹层里的业务状态（同步进度、上次错误）才归
+     * 那个 ViewModel —— 混在一起的话，主界面重组会牵连一张正在同步的弹层。
+     */
+    val isWebDavDialogOpen: Boolean = false,
+
+    /**
      * 「去总览看今日课程」的一次性请求。每次从上课/考试通知进来就换一个新值，
      * 总览页据此滚到今日课程那一段。
      *

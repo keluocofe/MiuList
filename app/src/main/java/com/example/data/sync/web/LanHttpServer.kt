@@ -174,10 +174,18 @@ class LanHttpServer(
         private set
 
     /** 启动并阻塞到监听就绪。返回实际绑定的端口。 */
+    @Synchronized
     fun start(): Int {
-        if (running.getAndSet(true)) return boundPort
-        val socket = ServerSocket(port)
-        socket.reuseAddress = true
+        if (running.get()) return boundPort
+        val socket = try {
+            ServerSocket(port).apply { reuseAddress = true }
+        } catch (e: Exception) {
+            // 绑定失败（端口被占、策略限制、网络栈没就绪）。**不能把 running 留在 true**：
+            // 留在 true 的话下一次 start() 会直接返回 -1，调用方却以为服务开着。
+            running.set(false)
+            throw e
+        }
+        running.set(true)
         serverSocket = socket
         boundPort = socket.localPort
         Thread({

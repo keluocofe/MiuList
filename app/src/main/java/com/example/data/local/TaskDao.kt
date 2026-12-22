@@ -71,6 +71,10 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE taskType = :taskType ORDER BY isCompleted ASC, dueDateTimestamp ASC")
     fun getTasksByType(taskType: String): Flow<List<TaskEntity>>
 
+    /** 删一个自定义分类前的批量快照：要给每一条留下删除墓碑，见 `TaskRepository`。 */
+    @Query("SELECT * FROM tasks WHERE taskType = :taskType")
+    suspend fun getTasksByTypeOnce(taskType: String): List<TaskEntity>
+
     /**
  * 自动生成待办的唯一性判据：**同课程 + 同类型 + 同周次 + 同周几 + 开课时刻**。
  *

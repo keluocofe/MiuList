@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Explore
@@ -148,6 +149,15 @@ fun SettingsScreen(
     onTaskCompleteConfirmChange: (Boolean) -> Unit = {},
     /** 打开「天气」设置弹层（AQI 口径 / 天气源 / 所在城市）。 */
     onOpenWeatherDialog: () -> Unit = {},
+    /** 打开「WebDAV 同步」弹层（地址 / 账号 / 自动保存）。 */
+    onOpenWebDavDialog: () -> Unit = {},
+    /**
+     * WebDAV 那一行的读数：未配置 / 已同步 · 时间 / 上次失败。
+     *
+     * 同步类功能最怕「看着在跑、其实一直在失败」，所以这一行必须显示状态，
+     * 而不是像别的行那样只留标题。
+     */
+    webDavStatusText: String? = null,
     /** 当前所选城市名，显示在天气行尾。 */
     weatherCityName: String = "",
     /** 当前版本号，显示在「关于」那一行。 */
@@ -264,6 +274,18 @@ fun SettingsScreen(
                 title = "数据导入 / 导出",
                 actionTestTag = "open_transfer_row",
                 onAction = onOpenTransferDialog
+            )
+        }
+
+        item {
+            // 紧挨着「数据导入 / 导出」：两者搬的是同一份数据，
+            // 只是一个走文件选择器、一个走网盘自动同步。
+            SettingsActionCard(
+                icon = Icons.Outlined.CloudSync,
+                title = "WebDAV 同步",
+                actionTestTag = "open_webdav_row",
+                subtitle = webDavStatusText,
+                onAction = onOpenWebDavDialog
             )
         }
 

@@ -91,6 +91,9 @@ class SnapshotTransferRobolectricTest {
 
     /** 每个测试从空库开始，免得 Room 单例在方法之间串状态（与既有测试同因）。 */
     private suspend fun reset(c: AppContainer) {
+        // 墓碑也要清：它是**跨测试类存活**的另一张表，留着会让本类里
+        // 「导出的文件只包含这几条」的断言多出一条已删除记录。
+        c.database.taskTombstoneDao().clear()
         c.database.taskDao().clearTasks()
         c.database.customTaskTypeDao().clear()
         c.database.taskGenerationRuleDao().clear()

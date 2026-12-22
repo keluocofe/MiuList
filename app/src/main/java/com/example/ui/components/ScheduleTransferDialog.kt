@@ -216,10 +216,12 @@ fun ScheduleTransferDialog(
                         if (r.timetableUpdated) Text("作息表已更新", style = MaterialTheme.typography.bodySmall)
                         if (r.noClassDayCount > 0) Text("停课 ${r.noClassDayCount} 天", style = MaterialTheme.typography.bodySmall)
                         if (r.makeupDayCount > 0) Text("补课 ${r.makeupDayCount} 天", style = MaterialTheme.typography.bodySmall)
-                        if (r.taskMerge.added > 0 || r.taskMerge.overwritten > 0 || r.taskMerge.keptLocal > 0) {
+                        if (r.taskMerge.added > 0 || r.taskMerge.overwritten > 0 ||
+                            r.taskMerge.keptLocal > 0 || r.taskMerge.deleted > 0
+                        ) {
                             Text(
                                 "待办：新增 ${r.taskMerge.added} · 覆盖 ${r.taskMerge.overwritten} · " +
-                                    "保留本机 ${r.taskMerge.keptLocal}",
+                                    "保留本机 ${r.taskMerge.keptLocal} · 删除 ${r.taskMerge.deleted}",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -360,8 +362,10 @@ private fun PreviewBlock(preview: ImportPreview, issues: List<ImportIssue>) {
                 modifier = Modifier.padding(top = 8.dp)
             )
             Text(
+                // 「删除」只在 SNAPSHOT 里可能非零：文件里带了墓碑（deletedAt）。
+                // 它必须显示出来 —— 这是一次**会删数据的操作**，预告里不写就是隐瞒。
                 text = "新增 ${preview.taskMerge.added} · 覆盖 ${preview.taskMerge.overwritten} · " +
-                    "保留本机 ${preview.taskMerge.keptLocal}",
+                    "保留本机 ${preview.taskMerge.keptLocal} · 删除 ${preview.taskMerge.deleted}",
                 style = MaterialTheme.typography.bodySmall
             )
             if (preview.taskMerge.losingCourse > 0) {

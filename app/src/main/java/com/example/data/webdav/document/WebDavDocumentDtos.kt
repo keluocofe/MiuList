@@ -1,0 +1,197 @@
+package com.example.data.webdav.document
+
+import com.example.data.codec.CalendarDto
+import com.example.data.codec.CategoryRuleDto
+import com.example.data.codec.TaskRuleDto
+import com.example.data.codec.TaskTypeDto
+import com.squareup.moshi.JsonClass
+
+/**
+ * WebDAV 同步文件的形状（`format = "miulist-webdav"`，`schemaVersion = 1`）。
+ *
+ * ## 为什么和「数据导入 / 导出」的 v4 快照不是同一份 JSON
+ *
+ * v4 快照是给 App 自己「原样搬回来」用的中间格式：字段全是库里的原值
+ * （`dueDateTimestamp = Long.MIN_VALUE` 表示无截止、`priority = "STAR"`、
+ * `syncUid`、`week/dayOfWeek` 这些去重列……）。它对自己够用，但**别人读不了**。
+ *
+ * 这份文件是给「多台设备 + 其他协同软件」看的，所以拆成三块：
+ *
+ * ```
+ * {
+ *   "format": "miulist-webdav", "schemaVersion": 1, "savedAt": "…",
+ *   "config": { 校历 / 作息 / 待办分类 / 生成规则 / 类别规则 },   ← 配置
+ *   "data":   { "courses": [...], "todos": [...], "exams": [...] }, ← 日程与待办
+ *   "sync":   { "deletedTodos": [...] }                            ← 合并用的删除墓碑
+ * }
+ * ```
+ *
+ * - **`config` 与 `data` 分离**：读待办和课程表的工具只看 `data` 就行，
+ *   不必理解校历周期、调休规则、生成规则那些 App 内部配置。
+ * - `data` 里字段名是日常英文（`title` / `dueAt` / `done` / `starred` / `teacher` /
+ *   `weekday` / `startPeriod`），时间一律 ISO-8601 带时区（`2026-12-20T23:59:00+08:00`），
+ *   不是库里的 epoch 毫秒哨兵值。
+ * - `todos` 里**只有活着的待办**；删除记录单独放 `sync.deletedTodos`，
+ *   外部工具直接遍历 `data.todos` 不会被墓碑干扰。
+ * - `config` 里的值沿用原有 DTO（校历块与 zju-ical 的配置文件同构），
+ *   这部分是给 MiuList 自己恢复备份用的，不承诺给外部工具消费。
+ *
+ * 所有字段可空、带默认值：文件被别的工具部分改写、缺字段时按缺省值继续，
+ * 不因为少一个字段就整份读不了（缺的字段按「没带这一项」处理）。
+ */
+@JsonClass(generateAdapter = true)
+data class WebDavDocumentDto(
+    /** 固定为 [com.example.data.webdav.document.WebDavDocs.FORMAT]；缺省 = 旧版 v4 快照。 */
+    val format: String? = null,
+    val schemaVersion: Int? = null,
+    val savedAt: String? = null,
+    /** 写入这份文件的设备名（仅展示 / 排查用，不参与合并）。 */
+    val device: String? = null,
+    val appVersion: String? = null,
+    /** 配置数据：校历、作息、待办分类、生成规则、类别规则。 */
+    val config: WebDavConfigDto? = null,
+    /** 日程 / 待办数据：课程表、待办、考试。 */
+    val data: WebDavDataDto? = null,
+    /** 同步簿记：删除墓碑。 */
+    val sync: WebDavSyncDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WebDavConfigDto(
+    /** 校历（学期 / 调休 / 作息），与 v4 快照的 `calendar` 块同一形状。 */
+    val calendar: CalendarDto? = null,
+    /** 课程类别规则（每个类别默认开哪些自动待办）。 */
+    val categoryRules: List<CategoryRuleDto>? = null,
+    /** 用户自建的待办分类。 */
+    val taskTypes: List<TaskTypeDto>? = null,
+    /** 课程 × 类型的自动生成规则。 */
+    val taskRules: List<TaskRuleDto>? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WebDavDataDto(
+    /** 课程表。每门课带多个上课时段与开课周次。 */
+    val courses: List<WebDavCourseDto>? = null,
+    /** 待办（只含未删除的）。 */
+    val todos: List<WebDavTodoDto>? = null,
+    /** 考试。 */
+    val exams: List<WebDavExamDto>? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WebDavSyncDto(
+    /**
+     * 删除墓碑：id + 删除时刻 + 标题残影。
+     *
+     * 没有它的话，「待办被删掉」在文件里只是「少了一行」，另一端分不清
+     * 「被删了」和「我还没同步到它」，删掉的待办每次都复活。
+     */
+    val deletedTodos: List<WebDavDeletedTodoDto>? = null,
+)
+
+/** 一门课。`id` 是自然键（课程代码 + 课程名 + 教师算出来的稳定标识）。 */
+@JsonClass(generateAdapter = true)
+data class WebDavCourseDto(
+    val id: String? = null,
+    val name: String? = null,
+    val code: String? = null,
+    val teacher: String? = null,
+    val category: String? = null,
+    /** 默认教室；时段里没写教室时用它。 */
+    val classroom: String? = null,
+    /** 颜色 `#RRGGBB`。 */
+    val color: String? = null,
+    /** 用户自己写的备注（课本、考试形式之类）。 */
+    val note: String? = null,
+    /** 这门课各类自动待办的开关与预计时长。 */
+    val automation: WebDavAutomationDto? = null,
+    val slots: List<WebDavSlotDto>? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class WebDavAutomationDto(
+    val preStudy: Boolean? = null,
+    val postHomework: Boolean? = null,
+    val labReport: Boolean? = null,
+    val review: Boolean? = null,
+    val defaultPostDueDays: Int? = null,
+    val preStudyMinutes: Int? = null,
+    val postHomeworkMinutes: Int? = null,
+    val labReportMinutes: Int? = null,
+)
+
+/** 一次上课。`weekday` 1 = 周一 … 7 = 周日；`weeks` 是开课周次列表（1 起）。 */
+@JsonClass(generateAdapter = true)
+data class WebDavSlotDto(
+    val weekday: Int? = null,
+    val startPeriod: Int? = null,
+    val endPeriod: Int? = null,
+    val classroom: String? = null,
+    val weeks: List<Int>? = null,
+)
+
+/**
+ * 一条待办。
+ *
+ * 时间字段全部是 ISO-8601（带 `+08:00` 时区）：`dueAt` / `startsAt` /
+ * `completedAt` / `createdAt` / `updatedAt`，空值 = 没有这一项。
+ * 同时保留 `dueText` / `startText`（App 里原来的展示文案），只为无损还原。
+ */
+@JsonClass(generateAdapter = true)
+data class WebDavTodoDto(
+    /** 跨设备稳定身份（UUID），也是合并时的主键。 */
+    val id: String? = null,
+    val title: String? = null,
+    val notes: String? = null,
+    /** 所属课程的自然键；null = 未关联课程。 */
+    val courseId: String? = null,
+    /** 类型原值：内置枚举名（如 `POST_CLASS`）或 `CUSTOM:<id>`，空串 = 未分类。 */
+    val type: String? = null,
+    val dueAt: String? = null,
+    val dueText: String? = null,
+    val startsAt: String? = null,
+    val startText: String? = null,
+    val done: Boolean? = null,
+    val completedAt: String? = null,
+    val starred: Boolean? = null,
+    /** 是否由自动生成规则产生。 */
+    val autoGenerated: Boolean? = null,
+    /** 自动生成待办的来源日期（`YYYY-MM-DD`）。 */
+    val generatedFor: String? = null,
+    /** 自动生成去重用的周次 / 星期几（0 = 无）。外部工具可忽略。 */
+    val week: Int? = null,
+    val weekday: Int? = null,
+    val createdAt: String? = null,
+    val updatedAt: String? = null,
+)
+
+/** 一条待办被删除的记录。`deletedAt` 与对方 `updatedAt` 比大小，较晚者胜。 */
+@JsonClass(generateAdapter = true)
+data class WebDavDeletedTodoDto(
+    val id: String? = null,
+    val deletedAt: String? = null,
+    val title: String? = null,
+)
+
+/** 一场考试。`id` 是教务网选课课号（或由课程 + 时刻拼出的自然键）。 */
+@JsonClass(generateAdapter = true)
+data class WebDavExamDto(
+    val id: String? = null,
+    val courseCode: String? = null,
+    val courseName: String? = null,
+    /** `MIDTERM` / `FINAL`。 */
+    val kind: String? = null,
+    val startsAt: String? = null,
+    val endsAt: String? = null,
+    /** 当天第几分钟（0..1439）；日期未公布时只有它和 `dateText`。 */
+    val startMinute: Int? = null,
+    val endMinute: Int? = null,
+    /** 日期未公布时的原始标签，如「考试周第 3 天」。 */
+    val dateText: String? = null,
+    /** 空串 = 学校还没安排。 */
+    val classroom: String? = null,
+    val seat: String? = null,
+    val credit: Double? = null,
+    val term: String? = null,
+    val updatedAt: String? = null,
+)

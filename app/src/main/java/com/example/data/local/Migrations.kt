@@ -526,3 +526,29 @@ val MIGRATION_12_13 = object : Migration(12, 13) {
         )
     }
 }
+
+/**
+ * v13 → v14：新增 `task_tombstones`（待办删除墓碑）。
+ *
+ * 只建一张空表，**不动 `tasks` 一列**。老库升级上来时这张表是空的 ——
+ * 语义正好：升级前删掉的待办没有墓碑，谁也不该在第一次同步时被"补删"一次。
+ * 从这一刻起的新删除才开始记账。
+ *
+ * 表结构必须与 [TaskTombstoneEntity] 逐字段一致（含 `DEFAULT`）：
+ * Room 启动时会拿实体反查老库结构，差一个默认值就抛
+ * `IllegalStateException: Migration didn't properly handle`。
+ */
+val MIGRATION_13_14 = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS `task_tombstones` (
+                `syncUid` TEXT NOT NULL,
+                `deletedAt` INTEGER NOT NULL DEFAULT 0,
+                `title` TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY(`syncUid`)
+            )
+            """.trimIndent()
+        )
+    }
+}

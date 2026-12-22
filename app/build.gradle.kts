@@ -69,8 +69,8 @@ android {
     applicationId = "com.aistudio.scheduletodo.unmq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "1.1.1"
+    versionCode = 19
+    versionName = "1.2.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     testInstrumentationRunnerArguments["miulist.instrumentedNet"] = liveNetFlag
@@ -109,6 +109,24 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+    }
+    // 瘦身测试版：只改打包期行为（R8 / 资源压缩 / PNG 压缩），不碰源码；签名沿用
+    // debugConfig，可直接覆盖安装到 debug 包上。网页同步的 Moshi 枚举反射崩溃
+    // （NoSuchFieldException: CLEAR）只在 R8 包里出现，所以真机验证必须打这个变体。
+    create("slim") {
+      initWith(getByName("release"))
+      isMinifyEnabled = true
+      isShrinkResources = true
+      isCrunchPngs = true
+      // 必须显式覆盖：initWith(release) 会继承上传密钥签名，而多数人没有那个密钥。
+      signingConfig = signingConfigs.getByName("debugConfig")
+      matchingFallbacks += listOf("release")
+      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      // 只打 arm64-v8a：ML Kit OCR 原生库每个 ABI 约 10 MB，x86 只有模拟器用得上。
+      ndk {
+        abiFilters.clear()
+        abiFilters.add("arm64-v8a")
+      }
     }
   }
   compileOptions {
@@ -204,6 +222,9 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)
+  // 课表截图识别（`MlKitTextRecognizer`）直接引用了 `com.google.mlkit.vision.text`，
+  // 但这个依赖此前没有声明 —— 靠增量编译留下的旧 class 才一直没暴露。
+  implementation(libs.mlkit.text.chinese)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   // implementation(libs.play.services.location)

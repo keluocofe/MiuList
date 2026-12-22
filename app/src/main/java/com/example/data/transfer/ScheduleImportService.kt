@@ -28,6 +28,7 @@ import com.example.data.model.TaskType
 import com.example.data.repository.AcademicCalendarRepository
 import com.example.data.repository.CourseRepository
 import com.example.data.repository.ScheduleSettingsRepository
+import com.example.data.repository.TaskRepository
 import com.example.data.repository.TaskTypeRepository
 import com.example.data.timetable.WeekSet
 import com.example.data.validate.ScheduleBundleValidator
@@ -131,7 +132,8 @@ class ScheduleImportService(
     private val calendarRepo: AcademicCalendarRepository,
     private val settingsRepo: ScheduleSettingsRepository,
     private val snapshotValidator: SnapshotValidator = SnapshotValidator(),
-    private val taskTypeRepo: TaskTypeRepository = TaskTypeRepository(db, db.customTaskTypeDao())
+    private val taskTypeRepo: TaskTypeRepository =
+        TaskTypeRepository(db, db.customTaskTypeDao(), TaskRepository(db, db.taskDao(), db.taskTombstoneDao()))
 ) {
 
     suspend fun preview(text: String, strategy: ImportStrategy): PreviewResult {
@@ -356,7 +358,12 @@ class ScheduleImportService(
             // 课程落库之后才有新 id，待办要挂到这些新 id 上 —— 顺序反了就全挂不上。
             val taskLinkPlan = applyTaskLinks(taskLinks)
 
-            if (strategy == ImportStrategy.MERGE) {
+            // SNAPSHOT（WebDAV / 整机同步）也要应用校历：
+            // 恢复备份或从另一台设备合并时，学期 / 作息 / 停课补课都在文档的
+            // config.calendar 里；只写 MERGE 的话新设备同步完校历是空的。
+            // 文档没带校历（老文件 / 浙大同步产出的课表文档）时下面各标志全为 false，
+            // 不会动本机校历。
+            if (strategy == ImportStrategy.MERGE || strategy == ImportStrategy.SNAPSHOT) {
                 val semesterChanged = v.semester != null
                 val noClassChanged = v.noClassDays.isNotEmpty()
                 val makeupChanged = v.makeupDays.isNotEmpty()
@@ -544,9 +551,36 @@ class ScheduleImportService(
         var overwritten = 0
         var keptLocal = 0
         var losingCourse = 0
+        var deleted = 0
 
         for (row in rows) {
             val uid = row.syncUid ?: continue
+
+            // 墓碑先处理：它没有课程、没有正文，走下面那条正常路径会造出一条
+            // 标题为空的"幽灵待办"，然后被当成新增记录下来。
+            val tombstoneAt = row.deletedAt ?: 0L
+            if (tombstoneAt > 0L) {
+                val local = taskDao.getBySyncUid(uid)
+                if (local != null && fileWinsTask(local.updatedAt, tombstoneAt)) {
+                    taskDao.deleteTask(local)
+                    deleted++
+                } else if (local != null) {
+                    keptLocal++
+                }
+                // 本机那条墓碑也要留下（而不是只信文件）：下一次上传要把这个删除
+                // 带给第三台设备，而导出的依据是本机的墓碑表。
+                val mine = db.taskTombstoneDao().getByUid(uid)
+                val at = maxOf(mine?.deletedAt ?: 0L, tombstoneAt)
+                db.taskTombstoneDao().insert(
+                    com.example.data.local.TaskTombstoneEntity(
+                        syncUid = uid,
+                        deletedAt = at,
+                        title = mine?.title?.takeIf { it.isNotBlank() } ?: row.title.orEmpty()
+                    )
+                )
+                continue
+            }
+
             val courseId = if (row.courseKey.isNullOrBlank()) {
                 TaskEntity.UNLINKED_COURSE_ID
             } else {
@@ -557,6 +591,20 @@ class ScheduleImportService(
 
             val incoming = row.toEntity(courseId, course)
             val local = taskDao.getBySyncUid(uid)
+
+            // **本机删过、而且删得比这条记录更新** → 这条记录是对方还没收到删除时的
+            // 旧副本，不能让它把待办复活。这是「删了又回来」最容易发生的一条路径：
+            // 本机删掉之后，另一台设备把自己那份旧文件又写了一遍。
+            //
+            // 判据与别处同一套（较晚者胜）：只有记录的时间 >= 墓碑时间，
+            // 才认为用户确实把它重新建/改回来了。
+            val tombstone = db.taskTombstoneDao().getByUid(uid)
+            if (tombstone != null && !fileWinsTask(tombstone.deletedAt, incoming.updatedAt)) {
+                keptLocal++
+                continue
+            }
+            // 记录赢了：撤掉墓碑。不清掉的话导出时它会继续把这条待办标成删除。
+            if (tombstone != null) db.taskTombstoneDao().deleteByUid(uid)
             when {
                 local == null -> {
                     taskDao.insertTask(incoming)
@@ -573,7 +621,7 @@ class ScheduleImportService(
                 }
             }
         }
-        return TaskMergePlan(added, overwritten, keptLocal, losingCourse)
+        return TaskMergePlan(added, overwritten, keptLocal, losingCourse, deleted)
     }
 
     // ------------------------------------------------------------------ 考试
@@ -782,17 +830,33 @@ class ScheduleImportService(
         var overwritten = 0
         var keptLocal = 0
         var losingCourse = 0
+        var deleted = 0
         for (row in rows) {
             if (!row.courseKey.isNullOrBlank() && row.courseKey !in courseKeys) losingCourse++
             val uid = row.syncUid ?: continue
             val local = taskDao.getBySyncUid(uid)
+            val tombstoneAt = row.deletedAt ?: 0L
+            // 预览与提交必须同一套判据，否则界面上写着「新增 1 条」，
+            // 提交之后库里什么也没变。
+            val localTombstone = if (tombstoneAt <= 0L) db.taskTombstoneDao().getByUid(uid) else null
             when {
+                // 墓碑：这一条不是待办，而是「该 uid 在 tombstoneAt 被删了」。
+                // 本机这条更晚改过时保留本机 —— 否则用户在另一台设备上删完之后，
+                // 本机刚编辑的内容会被一条更早的删除吞掉。
+                tombstoneAt > 0L -> if (local != null && fileWinsTask(local.updatedAt, tombstoneAt)) {
+                    deleted++
+                } else if (local != null) {
+                    keptLocal++
+                }
+                // 本机删得更新：这条旧副本会被跳过，既不算新增也不算覆盖。
+                localTombstone != null && !fileWinsTask(localTombstone.deletedAt, row.updatedAt ?: 0L) ->
+                    keptLocal++
                 local == null -> added++
                 fileWinsTask(local.updatedAt, row.updatedAt ?: 0L) -> overwritten++
                 else -> keptLocal++
             }
         }
-        return TaskMergePlan(added, overwritten, keptLocal, losingCourse)
+        return TaskMergePlan(added, overwritten, keptLocal, losingCourse, deleted)
     }
 
     private suspend fun countOverwrittenTypes(rows: List<TaskTypeBundle>): Int {

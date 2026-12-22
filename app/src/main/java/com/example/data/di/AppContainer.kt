@@ -43,12 +43,20 @@ import com.example.data.transfer.ScheduleExportService
 import com.example.data.transfer.ScheduleImportService
 import com.example.data.update.AppUpdateChecker
 import com.example.data.validate.ScheduleBundleValidator
+import com.example.data.webdav.OkHttpWebDavClient
+import com.example.data.webdav.WebDavClient
+import com.example.data.webdav.WebDavPreferences
+import com.example.data.webdav.WebDavSyncService
+import com.example.widget.WidgetRefresher
 import com.example.data.validate.SnapshotValidator
 import com.example.notification.NotificationScheduler
 import com.example.notification.NotificationSettingsRepository
 import com.example.notification.ReminderDeliveryStore
 import com.example.notification.ReminderNotifier
 import com.example.notification.ReminderSnapshotLoader
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
@@ -92,7 +100,9 @@ class AppContainer(context: Context) {
         )
     }
 
-    val taskRepository: TaskRepository by lazy { TaskRepository(database.taskDao()) }
+    val taskRepository: TaskRepository by lazy {
+        TaskRepository(database, database.taskDao(), database.taskTombstoneDao())
+    }
 
     /**
      * 考试。**独立于课程**：它有自己的表、自己的同步路径，
@@ -111,7 +121,7 @@ class AppContainer(context: Context) {
     }
 
     val taskTypeRepository: TaskTypeRepository by lazy {
-        TaskTypeRepository(database, database.customTaskTypeDao())
+        TaskTypeRepository(database, database.customTaskTypeDao(), taskRepository)
     }
 
     val settingsRepository: ScheduleSettingsRepository by lazy {
@@ -283,6 +293,39 @@ class AppContainer(context: Context) {
             taskRepository,
             taskTypeRepository,
             examRepository
+        )
+    }
+
+    /**
+     * WebDAV：待办 / 课程 ⇄ 一个不加密的 JSON 文件。
+     *
+     * 文件格式就是 [exportService] 那份整机快照（`schemaVersion = 4`），所以这个
+     * 文件同时是"备份"和"协同媒介"——用户随时能把它拖回 App 手动导入，
+     * 也能用脚本读写。合并逻辑全部复用 [importService] 的 SNAPSHOT 策略。
+     */
+    val webDavPreferences: WebDavPreferences by lazy { WebDavPreferences(appContext) }
+
+    val webDavClient: WebDavClient by lazy { OkHttpWebDavClient() }
+
+    val webDavSync: WebDavSyncService by lazy {
+        WebDavSyncService(
+            context = appContext,
+            prefs = webDavPreferences,
+            client = webDavClient,
+            exportService = exportService,
+            importService = importService,
+            taskRepository = taskRepository,
+            // 三张表任意一张变动都算"本机数据变了"。**不在这里判重**：
+            // "变了但内容没变"（比如一次 no-op 更新）由服务里比哈希那一步挡，
+            // 这里只负责把信号送过去。
+            dataChanges = merge(
+                taskRepository.getAllTasks().map { },
+                courseRepository.getAllCourses().map { },
+                taskTypeRepository.observeAll().map { }
+            ),
+            // 远端合并进来之后，桌面卡片的内容也变了 —— 不刷就会看到
+            // "App 里待办少了，桌面上还挂着那条"。
+            onRemoteApplied = { WidgetRefresher.refreshAll(appContext) }
         )
     }
 

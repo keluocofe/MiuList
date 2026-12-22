@@ -43,7 +43,9 @@ data class TaskDto(
     val week: Int? = null,
     val dayOfWeek: Int? = null,
     val createdAt: Long? = null,
-    val updatedAt: Long? = null
+    val updatedAt: Long? = null,
+    /** 非空且 > 0 = 这条是「已删除」的墓碑，见 `ScheduleBundle.TaskBundle.deletedAt`。 */
+    val deletedAt: Long? = null
 )
 
 /** 用户新建的待办分类。 */
@@ -86,7 +88,8 @@ internal fun TaskDto.toBundle() = TaskBundle(
     week = week,
     dayOfWeek = dayOfWeek,
     createdAt = createdAt,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    deletedAt = deletedAt
 )
 
 internal fun TaskBundle.toDto() = TaskDto(
@@ -107,7 +110,8 @@ internal fun TaskBundle.toDto() = TaskDto(
     week = week,
     dayOfWeek = dayOfWeek,
     createdAt = createdAt,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    deletedAt = deletedAt
 )
 
 internal fun TaskTypeDto.toBundle() = TaskTypeBundle(

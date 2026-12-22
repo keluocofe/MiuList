@@ -569,6 +569,10 @@ private val ruleFlow = combine(
         it.copy(isNotificationSettingsDialogOpen = false)
     }
 
+    fun openWebDavDialog() = _uiState.update { it.copy(isWebDavDialogOpen = true) }
+
+    fun closeWebDavDialog() = _uiState.update { it.copy(isWebDavDialogOpen = false) }
+
     fun setNotificationsEnabled(enabled: Boolean) =
         updateNotificationSettings { it.copy(enabled = enabled) }
 

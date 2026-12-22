@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.content.IntentFilter
 import com.example.data.di.AppContainer
+import com.example.data.webdav.WebDavSyncJobScheduler
 import com.example.widget.WidgetJobScheduler
 import com.example.widget.WidgetRefreshScheduler
 import com.example.widget.WidgetWakeReceiver
@@ -33,6 +34,12 @@ class MiuListApplication : Application() {
      */
     private val wakeReceiver = WidgetWakeReceiver()
 
+    /**
+     * 进程级作用域。自动保存的那条观察链挂在它上面 —— **必须活得比界面久**：
+     * 用户在设置页改完待办、退出 App，改动仍然要落进文件。
+     */
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
@@ -52,7 +59,10 @@ class MiuListApplication : Application() {
             )
         }.onFailure { android.util.Log.w("MiuWidgetDbg", "注册亮屏刷新失败", it) }
 
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        // WebDAV：本机一改就自动上传（3 秒防抖），挂在进程级作用域上。
+        container.webDavSync.bindToProcess(appScope)
+
+        appScope.launch {
             // 图标切换可能被系统中途回滚，进程启动时按用户选择校正一次。
             AppIconSwitcher.reconcile(this@MiuListApplication)
             // 排一次「课程切换」闹钟：没有 App 界面时，小组件刷新全靠它准时触发。
@@ -65,6 +75,16 @@ class MiuListApplication : Application() {
             // 装完应用没打开界面、或界面还没起来时进程被系统回收，闹钟就一次都没排过。
             // 这里补一次，让「提醒」不依赖用户有没有看见界面。
             container.notificationScheduler.reschedule()
+
+            // WebDAV 的两件启动事务：
+            // 1. 后台拉取作业 —— 只在这一项真的开着时才挂，否则等于每 15 分钟
+            //    醒一次什么都不做，白白耗电。
+            // 2. 进程起来立刻拉一次 —— 作业最多晚 15 分钟，而用户刚打开 App
+            //    就想看到另一台设备上的改动。
+            if (container.webDavPreferences.autoSync && container.webDavPreferences.isConfigured()) {
+                WebDavSyncJobScheduler.ensure(this@MiuListApplication)
+                runCatching { container.webDavSync.pullIfConfigured() }
+            }
         }
     }
 }

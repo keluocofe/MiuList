@@ -210,6 +210,21 @@ open class SecureAccountStorage(
         return year to code
     }
 
+    /**
+     * 给同一套 Keystore AES-GCM 开一个**通用**入口。
+     *
+     * 现在只有一个使用者：WebDAV 的密码（见 `WebDavPreferences`）。它不住在这个类的
+     * 键位上 —— 学号密码有它自己的语义（掩码、记住与否、账号一致性闸门），
+     * 把一个 WebDAV 密码塞进 `KEY_ENC_PASSWORD` 会让「清掉浙大凭据」顺手清掉它。
+     *
+     * 抽出来而不是另写一份 AES：密钥管理只有一处失败形态，多一份实现就多一种
+     * 只在特定机型上出现的解密失败。
+     */
+    internal fun sealSecret(plain: String): String = encryptString(plain)
+
+    /** [sealSecret] 的反向。解不开返回 null（密钥被系统作废时就是这样）。 */
+    internal fun openSecret(sealed: String): String? = decryptString(sealed)
+
     private fun encryptString(plain: String): String {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, masterKey)

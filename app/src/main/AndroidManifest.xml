@@ -169,6 +169,16 @@
             android:exported="false" />
 
         <!--
+            WebDAV 的后台拉取作业。与上面那条小组件作业**刻意分开**：
+            两者都是 15 分钟，但一方失败不该把另一方一起中断，
+            日志里也要能分清是谁慢了。见 WebDavSyncJobService 的类头注释。
+        -->
+        <service
+            android:name=".data.webdav.WebDavSyncJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
+
+        <!--
             桌面小组件的时间驱动刷新：系统时间/时区变化、开机、App 升级时重绘，
             并排下一次课程切换闹钟，让「进行中」高亮在下课时准时挪到下一节。
         -->

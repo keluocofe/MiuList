@@ -46,7 +46,14 @@ data class TaskMergePlan(
     /** 本机较新、文件里的旧版本被跳过。 */
     val keptLocal: Int = 0,
     /** 会失去课程归属、落成「未关联课程」的待办数。 */
-    val losingCourse: Int = 0
+    val losingCourse: Int = 0,
+    /**
+     * 将被**删除**的待办数。
+     *
+     * 只有 [ImportStrategy.SNAPSHOT] 的合并会产出它：文件里带墓碑（`deletedAt`）
+     * 且比本机那条新时才删。课表导入（MERGE / REPLACE）永远不删待办。
+     */
+    val deleted: Int = 0
 )
 
 /**

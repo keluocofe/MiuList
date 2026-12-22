@@ -108,7 +108,9 @@ class WebSyncService(
     )
 
     init {
-        restorePairedDevices()
+        // 读已配对设备要解 Keystore 密文，个别机型上密钥库不可用时可能抛异常 ——
+        // 不能让它把「打开网页同步弹层」变成一次崩溃：恢复失败最多是要求重新配对。
+        runCatching { restorePairedDevices() }
     }
 
     // ── 生命周期 ────────────────────────────────────────────────
@@ -263,7 +265,9 @@ class WebSyncService(
             deviceName = pending.deviceName,
         )
         _pendingPairings.value = _pendingPairings.value.filterNot { it.requestId == requestId }
-        if (device != null) persistDevice(device)
+        // 落盘失败不改变「本次配对成功」：设备已在内存配对表里，
+        // 只是重启后需要重新配对。抛出去则会变成点「允许」就闪退。
+        if (device != null) runCatching { persistDevice(device) }
         return device != null
     }
 
@@ -285,10 +289,11 @@ class WebSyncService(
     }
 
     /** 同步密码（可空）。为空 = 不设密码。 */
-    fun syncPasscode(): String = container.secureAccountStorage.getSyncPasscode().orEmpty()
+    fun syncPasscode(): String =
+        runCatching { container.secureAccountStorage.getSyncPasscode() }.getOrNull().orEmpty()
 
     fun setSyncPasscode(passcode: String) {
-        container.secureAccountStorage.saveSyncPasscode(passcode.trim())
+        runCatching { container.secureAccountStorage.saveSyncPasscode(passcode.trim()) }
     }
 
     /** 网页端最近一次同步过来的快照的**最新编辑时间**。手动选方向时给用户看。 */

@@ -69,7 +69,12 @@ class SnapshotValidator {
                 issues += ImportIssue("待办", "重复的待办已忽略：${row.title ?: "未命名"}")
                 continue
             }
-            if (row.title.isNullOrBlank()) {
+            // 墓碑没有标题是**正常形态**：导出时只带 uid + 时间 + 标题残影，
+            // 而标题残影可能本来就为空（比如自动生成没命名的行）。
+            // 判据用 deletedAt 而不是标题，否则一条合法的删除会被当成坏数据丢掉，
+            // 于是「另一端删掉的待办」在本机永远删不掉。
+            val isTombstone = (row.deletedAt ?: 0L) > 0L
+            if (!isTombstone && row.title.isNullOrBlank()) {
                 issues += ImportIssue("待办", "没有标题，已忽略一条待办")
                 continue
             }

@@ -117,6 +117,7 @@ import com.example.ui.components.DeleteTaskTypeConfirmDialog
 import com.example.ui.components.ExamEditDialog
 import com.example.ui.components.NewTaskTypeDialog
 import com.example.ui.components.NotificationSettingsDialog
+import com.example.ui.components.WebDavDialog
 import com.example.ui.components.OnboardingGuide
 import com.example.ui.components.QuickGenerateDialog
 import com.example.ui.components.QuickZjuLoginDialog
@@ -154,6 +155,11 @@ import com.example.ui.viewmodel.MainViewModelFactory
 import com.example.ui.viewmodel.NavigationTab
 import com.example.ui.viewmodel.WebSyncUiState
 import com.example.ui.viewmodel.WebSyncViewModel
+import com.example.data.calendar.AppZone
+import com.example.data.webdav.WebDavStatus
+import com.example.ui.viewmodel.WebDavUiMessage
+import com.example.ui.viewmodel.WebDavViewModel
+import com.example.ui.viewmodel.WebDavViewModelFactory
 import com.example.ui.viewmodel.WebSyncViewModelFactory
 import com.example.notification.NotificationNavigation
 import com.example.widget.WidgetPin
@@ -178,6 +184,15 @@ class MainActivity : ComponentActivity() {
      */
     private val webSyncViewModel: WebSyncViewModel by viewModels {
         WebSyncViewModelFactory((application as MiuListApplication).container)
+    }
+
+    /**
+     * WebDAV 那一屏。和 [webSyncViewModel] 同一套写法：服务在 container 里，
+     * ViewModel 只做这一屏的状态与动作，**不并进主状态机** —— 每 3 秒一次的
+     * 自动保存不该让整个主界面重组。
+     */
+    private val webDavViewModel: WebDavViewModel by viewModels {
+        WebDavViewModelFactory((application as MiuListApplication).container)
     }
 
     /**
@@ -232,7 +247,11 @@ class MainActivity : ComponentActivity() {
         handleOpenIntent(intent)
         setContent {
             MyApplicationTheme {
-                MainApp(viewModel = viewModel, webSyncViewModel = webSyncViewModel)
+                MainApp(
+                    viewModel = viewModel,
+                    webSyncViewModel = webSyncViewModel,
+                    webDavViewModel = webDavViewModel
+                )
             }
         }
         maybeRequestNotificationPermission()
@@ -634,9 +653,27 @@ private fun TopBarAction(
 // `pageChangeSpec()` 与 `rememberCardRevealProgress()`。课表页内
 // 「周课表 ↔ 列表」的切换用的是同一套，两个地方不各抄一份。
 
+/**
+ * 设置页「WebDAV 同步」那一行的读数。
+ *
+ * 顺序即优先级：**失败优先于一切** —— 一个十秒前失败过的同步，比一条两小时前
+ * 成功的时间戳有用得多。错误文案截断到 28 字：这一行只有一个行高，
+ * 完整原因在弹层里。
+ */
+private fun webDavSubtitle(status: WebDavStatus): String? = when {
+    !status.configured -> "未配置 · 点此填地址"
+    status.lastError != null -> "上次失败 · " + status.lastError.take(28)
+    status.lastSyncedAt > 0L -> "已同步 · " + AppZone.format("M月d日 HH:mm", status.lastSyncedAt)
+    else -> "已配置 · 还没同步过"
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null) {
+fun MainApp(
+    viewModel: MainViewModel,
+    webSyncViewModel: WebSyncViewModel? = null,
+    webDavViewModel: WebDavViewModel? = null
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     // 打开外部链接用（去发布页下新版）。App 本身不装自己，
@@ -709,6 +746,16 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
     var webSyncVisible by remember { mutableStateOf(false) }
     val webSyncState by (webSyncViewModel?.uiState
         ?: remember { MutableStateFlow(WebSyncUiState()) }
+    ).collectAsStateWithLifecycle()
+
+    val webDavStatus by (webDavViewModel?.status
+        ?: remember { MutableStateFlow(WebDavStatus()) }
+    ).collectAsStateWithLifecycle()
+    val webDavRunning by (webDavViewModel?.running
+        ?: remember { MutableStateFlow(false) }
+    ).collectAsStateWithLifecycle()
+    val webDavMessage by (webDavViewModel?.message
+        ?: remember { MutableStateFlow<WebDavUiMessage?>(null) }
     ).collectAsStateWithLifecycle()
 
     LaunchedEffect(webSyncState.pendingPairings) {
@@ -941,7 +988,14 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
                                     // 「检查更新」：只有手动点才会联网。
                                     appVersion = BuildConfig.VERSION_NAME,
                                     isCheckingAppUpdate = state.isCheckingAppUpdate,
-                                    onCheckAppUpdate = { viewModel.checkAppUpdate() }
+                                    onCheckAppUpdate = { viewModel.checkAppUpdate() },
+                                    onOpenWebDavDialog = {
+                                        // 打开前重读一次：上一次同步可能是几分钟前、
+                                        // 也可能是后台作业刚跑完。
+                                        webDavViewModel?.refresh()
+                                        viewModel.openWebDavDialog()
+                                    },
+                                    webDavStatusText = webDavSubtitle(webDavStatus)
                                 )
                             }
                         }
@@ -1288,6 +1342,28 @@ fun MainApp(viewModel: MainViewModel, webSyncViewModel: WebSyncViewModel? = null
             WidgetPinDialog(
                 supported = WidgetPin.isSupported(LocalContext.current),
                 onDismiss = { viewModel.closeWidgetPinDialog() }
+            )
+        }
+
+        // WebDAV 同步。表单自己持有输入状态（地址 / 账号 / 密码），
+        // 这里只把「已有的配置 + 当前同步状态 + 动作」递进去。
+        if (state.isWebDavDialogOpen && webDavViewModel != null) {
+            WebDavDialog(
+                initialUrl = webDavViewModel.url,
+                initialUsername = webDavViewModel.username,
+                initialFileName = webDavViewModel.fileName,
+                initialAutoSync = webDavViewModel.autoSync,
+                hasSavedPassword = webDavViewModel.hasPassword,
+                status = webDavStatus,
+                running = webDavRunning,
+                message = webDavMessage?.text,
+                messageIsError = webDavMessage?.isError == true,
+                onSaveAndTest = { url, user, password, autoSync, fileName ->
+                    webDavViewModel.saveAndTest(url, user, password, autoSync, fileName)
+                },
+                onSyncNow = { webDavViewModel.syncNow() },
+                onAutoSyncChange = { webDavViewModel.setAutoSync(it) },
+                onDismiss = { viewModel.closeWebDavDialog() }
             )
         }
 

@@ -42,9 +42,8 @@ class JsonScheduleCodec : ScheduleCodec {
     // TweakKind 的适配器必须显式注册：Moshi 的代码生成只对非基本类型向 Moshi 实例
     // 查适配器，不注册的话 TweakType 会按 TweakKind 生成一个反射适配器，
     // 遇到上游的字符串形态直接抛 JsonDataException。
-    private val moshi: Moshi = Moshi.Builder()
-        .add(TweakKind::class.java, TweakKindJsonAdapter())
-        .build()
+    // 共用 ScheduleMoshi 这一份实例，理由见它的注释（R8 包里枚举反射适配器会崩）。
+    private val moshi: Moshi = ScheduleMoshi.instance
 
     private val adapter by lazy { moshi.adapter(ScheduleDocumentDto::class.java) }
 

@@ -18,7 +18,13 @@ import java.util.UUID
  */
 class TaskTypeRepository(
     private val db: AppDatabase,
-    private val dao: CustomTaskTypeDao
+    private val dao: CustomTaskTypeDao,
+    /**
+     * 删分类要连带删它下面的待办，而那些待办**必须留下墓碑** ——
+     * 否则另一台设备下一次同步会把它们原样带回来。删待办这件事只由
+     * [TaskRepository] 负责，这里不自己拼 SQL。
+     */
+    private val taskRepository: TaskRepository
 ) {
 
     fun observeAll(): Flow<List<CustomTaskType>> =
@@ -76,7 +82,7 @@ class TaskTypeRepository(
     suspend fun delete(id: String): Int {
         val taskTypeKey = "CUSTOM:$id"
         return db.withTransaction {
-            val deletedCount = db.taskDao().deleteTasksByType(taskTypeKey)
+            val deletedCount = taskRepository.deleteTasksByType(taskTypeKey)
             dao.deleteById(id)
             deletedCount
         }

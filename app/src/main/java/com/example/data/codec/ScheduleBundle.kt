@@ -242,7 +242,15 @@ data class TaskBundle(
     val dayOfWeek: Int? = null,
     val createdAt: Long? = null,
     /** 后写覆盖的仲裁依据。 */
-    val updatedAt: Long? = null
+    val updatedAt: Long? = null,
+    /**
+     * 删除墓碑：非空且 > 0 = **这条记录表示「该 uid 在某刻被删了」**，
+     * 其余字段一律只是给读文件的人看的残影（标题、课程名……），合并侧不看。
+     *
+     * null / 0 = 一条正常待办。**这一项是「删除」在跨设备文件里的唯一表达**，
+     * 理由见 `TaskTombstoneEntity` 的类头注释。
+     */
+    val deletedAt: Long? = null
 )
 
 /** 用户新建的待办分类。id 本来就是随机 UUID，**跨设备已经稳定**。 */

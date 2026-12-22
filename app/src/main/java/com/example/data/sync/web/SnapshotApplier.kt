@@ -272,6 +272,22 @@ class SnapshotApplier(
         courseIds: Map<String, Pair<Long, CourseEntity>>,
     ): Report {
         val localCount = db.taskDao().countTasks()
+        // 整份替换会真的删掉本机多出来的待办。**每一条都要留墓碑**：
+        // WebDAV 那条同步线读的正是这张表，不留的话被网页端删掉的待办
+        // 会在下一次上传时原样回到文件里，再被别的设备拉回去。
+        val incomingUids = tasks.mapNotNull { it.syncUid }.toSet()
+        val now = System.currentTimeMillis()
+        db.taskDao().getAllTasksOnce()
+            .filter { it.syncUid.isNotBlank() && it.syncUid !in incomingUids }
+            .forEach { gone ->
+                db.taskTombstoneDao().insert(
+                    com.example.data.local.TaskTombstoneEntity(
+                        syncUid = gone.syncUid,
+                        deletedAt = now,
+                        title = gone.title
+                    )
+                )
+            }
         db.taskDao().clearTasks()
         val entities = tasks.map { it.toEntity(courseIds, createdAt = it.createdAt) }
         if (entities.isNotEmpty()) db.taskDao().insertTasks(entities)
