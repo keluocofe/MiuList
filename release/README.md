@@ -8,15 +8,18 @@
 
 | 项 | 值 |
 |---|---|
-| 文件 | `MiuList-1.2.2-slim-arm64-20261217.apk` |
-| versionName / versionCode | `1.2.2` / `19` |
+| 文件 | `MiuList-1.30-slim-arm64-20261224.apk` |
+| versionName / versionCode | `1.30` / `20` |
 | 变体 | `slim`（R8 + shrinkResources + crunchPngs，仅 `arm64-v8a`） |
-| 大小 | 17,832,513 B（17.01 MiB） |
-| SHA-256 | `49e7f172ce6e61cd57214c05d781fe08b607b48563a9dd5c9d8abdcaad951f3c` |
+| 大小 | 17,832,517 B（17.01 MiB） |
+| SHA-256 | `73d55f9eee51daaa76501db562052ab9a371cb8e8e1c73f64fc3409386ec6a26` |
 | 签名 | `CN=Android Debug`（`debug.keystore`，证书 SHA-256 `0dd63825…42ce`） |
 
 内容对应本次功能：
 
+- **版本号升至 1.30（versionCode 20）**，并在主 README 补充 WebDAV 同步说明：
+  该功能可选，不填写、不启用时应用完全按本地方式工作，不发出任何同步请求。
+- 功能内容与 `1.2.2` 相同（见下），本版为主要版本号更新与文档同步后的重打包。
 - **网页同步真机崩溃修复**：R8 包中 `WebSyncApi` 用裸 `Moshi` 解析含枚举的
   校历快照，触发 `NoSuchFieldException: CLEAR`；改全局 `ScheduleMoshi.instance`
   后真机验证开关不再闪退。同时把服务启动的 Socket 绑定挪到 IO 线程、修复
@@ -48,7 +51,7 @@
 - 测试完已清空设备上的 WebDAV 配置与本地副本、移除测试墓碑、取消 `7412` 周期作业，
   复核 13 条原始待办与 10 门课程与测试前一致。
 
-`1.2.1` 被本版取代（仍留在目录里，方便回滚对照）；`1.2.0`、`1.1.1`、`1.1.2` 已移除。
+`1.2.2` 被本版取代（仍留在目录里，方便回滚对照）；`1.2.0`、`1.1.1`、`1.1.2` 已移除。
 需要回溯时从 git 历史取。
 
 ## 两个变体的区别
@@ -78,13 +81,13 @@
 
 ```bash
 # 校验下载/拷贝过程没坏（与上表 SHA-256 对照）
-sha256sum MiuList-1.2.1-slim-arm64-20261202.apk
+sha256sum MiuList-1.30-slim-arm64-20261224.apk
 
 # 看签名与证书，确认是 debug 密钥
-apksigner verify --print-certs MiuList-1.2.1-slim-arm64-20261202.apk
+apksigner verify --print-certs MiuList-1.30-slim-arm64-20261224.apk
 
 # 装机（-r 覆盖，-d 允许降级）
-adb install -r -d MiuList-1.2.1-slim-arm64-20261202.apk
+adb install -r -d MiuList-1.30-slim-arm64-20261224.apk
 ```
 
 ## 重新打出同一个包
